@@ -286,5 +286,6 @@ SYNC Couples3|couples3_M
 
 ## LuaSitter notes
 
-- Sequences are part of `[LS]plugins` in LuaSitter (together with props and favourites). It reads `[LS]sequence_settings` if present, otherwise `[AV]sequence_settings`, so existing notecards work without renaming.
-- Without a sequence notecard, the sequence feature is inactive and costs almost nothing.
+- Sequences are part of `[LS]plugins` (together with props and favourites). It reads `[LS]sequence_settings` if present, otherwise `[AV]sequence_settings`, so existing notecards work without renaming.
+- Without a sequence notecard, the sequence feature does nothing and costs almost nothing.
+- With 11 or more sitters, `/10`, `/11`, ... in SAY and WHISPER text name the right sitters (AVsitter turned `/10` into sitter 1's name followed by "0").

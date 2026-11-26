@@ -4,6 +4,7 @@
 //   node test/run-tests.mjs            run every test
 //   node test/run-tests.mjs sit        only test files whose path contains "sit"
 //   node test/run-tests.mjs --install  (re)install the test dependencies first
+//   node test/run-tests.mjs sizes --update-baseline  record the current script sizes
 //   node test/run-tests.mjs --coverage which lines of the scripts ran: a table,
 //                                      and test/coverage/html/index.html
 //
@@ -21,7 +22,9 @@ const here = realpathSync.native(path.dirname(fileURLToPath(import.meta.url)))
 const args = process.argv.slice(2)
 const install = args.includes('--install')
 const coverage = args.includes('--coverage')
-const filters = args.filter((a) => a !== '--install' && a !== '--coverage')
+// --update-baseline: record the current code sizes in test/perf-baseline.json (sizes.test.ts)
+if (args.includes('--update-baseline')) process.env.LS_UPDATE_BASELINE = '1'
+const filters = args.filter((a) => a !== '--install' && a !== '--coverage' && a !== '--update-baseline')
 const isWindows = process.platform === 'win32'
 const npm = isWindows ? 'npm.cmd' : 'npm'
 const npx = isWindows ? 'npx.cmd' : 'npx'

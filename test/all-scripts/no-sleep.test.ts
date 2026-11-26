@@ -70,36 +70,39 @@ describe('timed waits (were llSleep)', () => {
     const alice = f.avatar('Alice')
     f.sit(alice)
     const plus = f.script('LSplus')
-    plus.fire('link_message', { sender_num: 0, num: 90200, str: 'Ball', id: alice.key })
+    // from its own prim: link 1 while Alice sits on this one-prim object (link 0 otherwise)
+    plus.fire('link_message', { sender_num: plus.host.linkNumber, num: 90200, str: 'Ball', id: alice.key })
     f.advance(500)
     expect(f.rezzed()).toHaveLength(0) // still waiting
     // a pose change arrives during the wait: upstream handled it after the rez
-    plus.fire('link_message', { sender_num: 0, num: 90045, str: 'Sit2|anim2', id: alice.key })
+    plus.fire('link_message', { sender_num: plus.host.linkNumber, num: 90045, str: 'Sit2|anim2', id: alice.key })
     f.advance(300) // llRezAtRoot has a 0.1 s forced delay
     expect(f.rezzed().map((l) => l.prims[0]!.name)).toEqual(['ball'])
     f.settle(3_000)
     expect(f.rezzed()).toHaveLength(1) // a BUTTON prop survives the next pose change ("sticky")
   })
 
-  it('[LS]faces-camera DUMP: lines 0.2 s apart, and 90021 after the last one', async () => {
-    const f = await buildFurniture({
-      sources: LS2_SCRIPTS,
-      scripts: ['[LS]sit', '[LS]faces-camera'],
-      notecards: { LSpos: 'SITTER 0\nPOSE Sit1|anim1\nPOSE Sit2|anim1\nANIM Sit1|smile|2\nANIM Sit2|smile|3\nCAMERA Sit1|<0,-2,1>|<0,0,0.5>\n{Sit1}<0,0,0.5><0,0,0>\n{Sit2}<0,0,0.5><0,0,0>' },
-      animations: ['anim1', 'smile'],
+  for (const script of ['[LS]faces', '[LS]camera']) {
+    it(`${script} DUMP: lines 0.2 s apart, and 90021 after the last one`, async () => {
+      const f = await buildFurniture({
+        sources: LS2_SCRIPTS,
+        scripts: ['[LS]sit', script],
+        notecards: { LSpos: 'SITTER 0\nPOSE Sit1|anim1\nPOSE Sit2|anim1\nANIM Sit1|smile|2\nANIM Sit2|smile|3\nCAMERA Sit1|<0,-2,1>|<0,0,0.5>\nCAMERA Sit2|<0,-3,1>|<0,0,0.5>\n{Sit1}<0,0,0.5><0,0,0>\n{Sit2}<0,0,0.5><0,0,0>' },
+        animations: ['anim1', 'smile'],
+      })
+      f.start()
+      const s = f.script(script)
+      const before = f.linked().length
+      s.fire('link_message', { sender_num: 0, num: 90020, str: '0', id: script })
+      const sent = () => f.linked().slice(before).filter((m) => m.num === 90022 || m.num === 90021).map((m) => m.num)
+      f.advance(100)
+      expect(sent()).toEqual([])
+      f.advance(150)
+      expect(sent()).toEqual([90022])
+      f.advance(2_000)
+      expect(sent()).toEqual([90022, 90022, 90021])
     })
-    f.start()
-    const faces = f.script('[LS]faces-camera')
-    const before = f.linked().length
-    faces.fire('link_message', { sender_num: 0, num: 90020, str: '0', id: '[LS]faces-camera' })
-    const sent = () => f.linked().slice(before).filter((m) => m.num === 90022 || m.num === 90021).map((m) => m.num)
-    f.advance(100)
-    expect(sent()).toEqual([])
-    f.advance(150)
-    expect(sent()).toEqual([90022])
-    f.advance(2_000)
-    expect(sent()).toEqual([90022, 90022, 90022, 90021])
-  })
+  }
 
   it('[LS]menu DUMP: the menu lines, then the prop lines, then the end marker', async () => {
     const f = await buildFurniture({

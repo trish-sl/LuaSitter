@@ -52,5 +52,5 @@ Summarizing, these are the message codes the plugin expects:
 
 ## LuaSitter notes
 
-- Favourites are part of `[LS]plugins` (together with props and sequences). The BUTTON lines (90401, 90402, 90403) are unchanged.
-- Favourites are kept in script memory only, as in AVsitter2. They are also cleared when the LSpos/AVpos or sequence notecard is changed, because that reloads `[LS]plugins`.
+- Favourites are part of `[LS]plugins` (together with props and sequences). The BUTTON lines (90401, 90402, 90403) are the same.
+- Favourites are kept in script memory only, as in AVsitter2. They are also cleared when the pose notecard or the sequence notecard is changed, because that reloads `[LS]plugins`.

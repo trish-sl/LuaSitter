@@ -215,16 +215,16 @@ default{
 //  BUTTON myprop|555                           <--- rez the prop
 //  BUTTON [CLEAR]|555                          <--- clear all props
 //  BUTTON remprop_myprop|555                   <--- derez the prop
-//  PROP3 myprop|object|0|<0,0,0><0,0,0>        <--- define the prop (in any SITTER)
+//  PROP3 myprop|object|0|<0,0,0>|<0,0,0>       <--- define the prop (in any SITTER)
 
 default
 {
     link_message(integer sender, integer num, string msg, key id)
     {
-        if (num != 555) return
+        if (num != 555) return;
 
-        llMessageLinked(LINK_THIS, 90220, "remprop_" + msg, NULL_KEY);      //  remove the prop
-        llMessageLinked(LINK_THIS, 90220, msg, NULL_KEY);                   //  rez the prop
+        llMessageLinked(LINK_THIS, 90220, "remprop_" + msg, "");            //  remove the prop ("" = for all sitters)
+        llMessageLinked(LINK_THIS, 90220, msg, "");                         //  rez the prop
         llMessageLinked(LINK_THIS, 90005, "", id);                          //  give back the menu
     }
 }

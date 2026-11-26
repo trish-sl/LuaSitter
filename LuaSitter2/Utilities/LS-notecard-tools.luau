@@ -21,7 +21,8 @@
     MLP convert : MLP-converter. Converts .MENUITEMS* / .POSITIONS* MLP
                   notecards into LSpos / AVpos lines.
   The chat read-out of each tool is the same as the original one (same
-  "◆" prefix, number formatting, quirks). The script removes itself when the
+  "◆" prefix, number formatting as LSL/Mono prints floats: 7 significant
+  digits, then 6 decimals; quirks). The script removes itself when the
   original did (Generate / MLP: except from a "Utilities" box; Shift: always).
 
   Behaviour changes:
@@ -56,15 +57,9 @@ local NOTECARD_BASENAME = posCard()
 --------------------------------------------------------------------------
 -- helpers
 --------------------------------------------------------------------------
-local function L(t: {any}, i: number): string
-    if i < 0 then
-        i = #t + 1 + i
-    end
-    local v = t[i]
-    if v == nil then
-        return ""
-    end
-    return tostring(v)
+-- element i of a list of strings, "" when missing
+local function L(t: {string}, i: number): string
+    return t[i] or ""
 end
 
 local function randomChannel(): number
@@ -132,14 +127,78 @@ local function f32(x: number): number
     return (string.unpack("<f", string.pack("<f", x)))
 end
 
--- LSL (string)float : 6 decimals
-local function lslFloatStr(f: number): string
-    return string.format("%.6f", f)
+-- add one to a string of decimal digits ("" -> "1", "0999" -> "1000")
+local function addOne(digits: string): string
+    local i = #digits
+    while i > 0 and string.sub(digits, i, i) == "9" do
+        i -= 1
+    end
+    if i == 0 then
+        return "1" .. string.rep("0", #digits)
+    end
+    return string.sub(digits, 1, i - 1) .. tostring(tonumber(string.sub(digits, i, i)) :: number + 1)
+        .. string.rep("0", #digits - i)
+end
+
+-- LSL's (string)float as Mono prints it (SLua's mono_floats): the value
+-- is rounded half-up to 7 significant digits, then half-up to `decimals` places. Plain
+-- %.6f (before) printed one digit more from 10000 on and rounded some .5 boundaries the other way,
+-- so the read-outs differed from the original utilities.
+local function monoFloatStr(f: number, decimals: number): string
+    if f ~= f then
+        return "NaN"
+    elseif f == math.huge or f == -math.huge then
+        return if f > 0 then "Infinity" else "-Infinity"
+    end
+    local negative = f < 0 or (f == 0 and 1 / f < 0)
+    local digits, point = "", 1 -- the value is 0.<digits> x 10^point
+    if f ~= 0 then
+        -- 17 significant digits: "d.dddddddddddddddde+XX"
+        local first, rest, e = string.match(string.format("%.16e", math.abs(f)), "^(%d)%.(%d+)e([-+]%d+)$")
+        local all = (first :: string) .. (rest :: string)
+        point = (tonumber(e) :: number) + 1
+        digits = string.sub(all, 1, 7)
+        if string.sub(all, 8, 8) >= "5" then
+            digits = addOne(digits)
+            if #digits > 7 then
+                digits = string.sub(digits, 1, 7)
+                point += 1
+            end
+        end
+        digits = string.gsub(digits, "0+$", "")
+        local drop = #digits - point - decimals
+        if drop > #digits then
+            digits = ""
+        elseif drop > 0 then
+            local keep = string.sub(digits, 1, #digits - drop)
+            if string.sub(digits, #keep + 1, #keep + 1) >= "5" then
+                local rounded = addOne(keep)
+                point += #rounded - #keep
+                digits = rounded
+            else
+                digits = keep
+            end
+            digits = string.gsub(digits, "0+$", "")
+        end
+        if digits == "" then
+            point = 1
+        end
+    end
+    -- a negative value that prints as zero loses its sign, unless it is exactly -0.0
+    local sign = if negative and (digits ~= "" or f == 0) then "-" else ""
+    local intPart = "0"
+    if point > 0 then
+        intPart = string.sub(digits, 1, point)
+        intPart ..= string.rep("0", point - #intPart)
+    end
+    local frac = if point < 0 then string.rep("0", -point) .. digits else string.sub(digits, point + 1)
+    frac = string.sub(frac .. string.rep("0", decimals), 1, decimals)
+    return if decimals > 0 then sign .. intPart .. "." .. frac else sign .. intPart
 end
 
 -- LSL (string)vector : 5 decimals
 local function lslVecStr(v: vector): string
-    return string.format("<%.5f, %.5f, %.5f>", v.x, v.y, v.z)
+    return "<" .. monoFloatStr(v.x, 5) .. ", " .. monoFloatStr(v.y, 5) .. ", " .. monoFloatStr(v.z, 5) .. ">"
 end
 
 -- strtod-like float scan at position i (whitespace, sign, digits, exponent)
@@ -198,7 +257,7 @@ local function FormatFloat(f: number, num_decimals: number): string
     local rounding = f32(f32(tonumber(".5e-" .. tostring(num_decimals)) or 0) - f32(0.5e-6))
     f = f32(f)
     f = f32(if f < 0 then f - rounding else f + rounding)
-    local ret = sub0(lslFloatStr(f), 0, num_decimals - (if num_decimals == 0 then 1 else 0) - 7)
+    local ret = sub0(monoFloatStr(f, 6), 0, num_decimals - (if num_decimals == 0 then 1 else 0) - 7)
     if ll.SubStringIndex(ret, ".") ~= nil then
         while ll.GetSubString(ret, -1, -1) == "0" do
             ret = ll.GetSubString(ret, 1, -2)
@@ -254,6 +313,11 @@ local function readout(say: string, sleep: number)
     end)
 end
 
+-- the "cut here" line of a read-out: `where` is BELOW or ABOVE
+local function cutLine(where: string, name: string): string
+    return "--✄--COPY " .. where .. " INTO " .. name .. " NOTECARD--✄--"
+end
+
 -- run `fn` once every queued line has been said
 local function afterReadout(fn: () -> ())
     enqueue(0, fn)
@@ -284,13 +348,13 @@ local function generate()
         return
     end
     Readout_Say("")
-    Readout_Say("--✄--COPY BELOW INTO " .. NOTECARD_BASENAME .. " NOTECARD--✄--")
+    Readout_Say(cutLine("BELOW", NOTECARD_BASENAME))
     Readout_Say("")
     for i = 1, total do
         Readout_Say("POSE " .. name .. tostring(i) .. "|" .. ll.GetInventoryName(INVENTORY_ANIMATION, i))
     end
     Readout_Say("")
-    Readout_Say("--✄--COPY ABOVE INTO " .. NOTECARD_BASENAME .. " NOTECARD--✄--")
+    Readout_Say(cutLine("ABOVE", NOTECARD_BASENAME))
     Readout_Say("")
     if not inUtilitiesBox() then -- remove it except from Utilities box
         mode = "removed"
@@ -312,7 +376,6 @@ local shift = {
     target_prim_pos = ZERO_VECTOR,
     target_prim_rot = ZERO_ROTATION,
     reading = false,
-    listens = {} :: {number},
 }
 
 local function IsVector(s: string): boolean
@@ -333,15 +396,10 @@ local function Shift_Say(say: string)
     readout(say, 0.1)
 end
 
-local function cut_above_text()
+-- cut_above_text ("BELOW") / cut_below_text ("ABOVE")
+local function cut_text(where: string)
     Shift_Say("")
-    Shift_Say("--✄--COPY BELOW INTO \"" .. shift.notecard_name .. "\" NOTECARD--✄--")
-    Shift_Say("")
-end
-
-local function cut_below_text()
-    Shift_Say("")
-    Shift_Say("--✄--COPY ABOVE INTO \"" .. shift.notecard_name .. "\" NOTECARD--✄--")
+    Shift_Say(cutLine(where, "\"" .. shift.notecard_name .. "\""))
     Shift_Say("")
 end
 
@@ -362,20 +420,12 @@ local function fmtVec(v: vector, num_decimals: number): string
         .. FormatFloat(v.z, num_decimals) .. ">"
 end
 
-local function fmtPos(pos: vector): string
-    return fmtVec(pos, 3)
-end
-
-local function fmtRot(v: vector): string
-    return fmtVec(v, 1)
-end
-
 -- a position and a rotation (euler degrees) moved to the target prim, formatted
 local function shiftPosRot(pos: vector, rot: vector): (string, string)
     pos = (pos - shift.target_prim_pos) / shift.target_prim_rot
     local r = ll.Euler2Rot(rot * DEG_TO_RAD)
     local vec_rot = ll.Rot2Euler(r / shift.target_prim_rot) * RAD_TO_DEG
-    return fmtPos(pos), fmtRot(vec_rot)
+    return fmtVec(pos, 3), fmtVec(vec_rot, 1)
 end
 
 local function shiftLine(data: string, _n: number)
@@ -406,9 +456,9 @@ end
 
 local function shiftRead()
     shift.reading = true
-    cut_above_text()
+    cut_text("BELOW")
     readNotecard(shift.notecard_name, shiftLine, function(_total: number)
-        cut_below_text()
+        cut_text("ABOVE")
         mode = "removed"
         afterReadout(function()
             print("Conversion complete, removing script.")
@@ -468,8 +518,8 @@ local function startShift()
         return
     end
     instructions()
-    table.insert(shift.listens, ll.Listen(5, "", ll.GetOwner(), ""))
-    table.insert(shift.listens, ll.Listen(6, "", ll.GetOwner(), ""))
+    ll.Listen(5, "", ll.GetOwner(), "")
+    ll.Listen(6, "", ll.GetOwner(), "")
     -- per-sitter notecards (PR #151): let the owner pick which one to shift
     local cards = { NOTECARD_BASENAME }
     for i = 1, ll.GetInventoryNumber(INVENTORY_NOTECARD) do
@@ -490,16 +540,14 @@ end
 --------------------------------------------------------------------------
 local function mlpConvert()
     local ommit = { "default", "stand" }
-    local verbose = 0
     local notecards: {string} = {}
     local notecard_name = ""
     local animator_count = 0
     local animator_total = 0
 
-    local function Out(level: number, out: string)
-        if verbose >= level then
-            print(SCRIPT .. "[" .. VERSION .. "] " .. out)
-        end
+    -- upstream Out(0, ...): always said (verbose = 0)
+    local function Out(out: string)
+        print(SCRIPT .. "[" .. VERSION .. "] " .. out)
     end
 
     local function Readout_Say(say: string)
@@ -508,7 +556,7 @@ local function mlpConvert()
 
     local function finish()
         if not inUtilitiesBox() then -- remove it except from Utilities box
-            Out(0, "Removing script")
+            Out("Removing script")
             mode = "removed"
             ll.RemoveInventory(SCRIPT)
             return
@@ -555,7 +603,7 @@ local function mlpConvert()
                     local pos = lslVec("<" .. L(parts, animator_count * 2 + 2))
                     local rotv = lslVec("<" .. L(parts, animator_count * 2 + 3))
                     pos = pos + lslVec(ll.GetObjectDesc())
-                    Readout_Say("{" .. command .. "}" .. fmtPos(pos) .. fmtRot(rotv))
+                    Readout_Say("{" .. command .. "}" .. fmtVec(pos, 3) .. fmtVec(rotv, 1))
                 end
             end
         end
@@ -574,21 +622,21 @@ local function mlpConvert()
                 readCard(1)
             else
                 Readout_Say(" ")
-                Readout_Say("--✄--COPY ABOVE INTO " .. NOTECARD_BASENAME .. " NOTECARD--✄--")
+                Readout_Say(cutLine("ABOVE", NOTECARD_BASENAME))
                 finish()
             end
         end)
     end
 
-    Out(0, "Reading MLP notecards...")
+    Out("Reading MLP notecards...")
     Readout_Say(" ")
     if #notecards > 0 then
-        Readout_Say("--✄--COPY BELOW INTO " .. NOTECARD_BASENAME .. " NOTECARD--✄--")
+        Readout_Say(cutLine("BELOW", NOTECARD_BASENAME))
         Readout_Say(" ")
         Readout_Say("SITTER " .. tostring(animator_count))
         readCard(1)
     else
-        Out(0, "No MLP notecards found!")
+        Out("No MLP notecards found!")
         finish()
     end
 end

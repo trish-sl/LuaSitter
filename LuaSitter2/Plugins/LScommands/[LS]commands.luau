@@ -26,7 +26,8 @@
   1° in the adjust menu's Rotation mode), and Shift+Left/Right (strafe) turn
   it by 1° in either mode; [SAVE] keeps it.
   The keys are given back when pressed again, after 60 s without a key,
-  when the sitter leaves the adjust menu with [BACK], or stands up.
+  when the sitter leaves the adjust menu with [BACK], or stands up. One sitter
+  at a time has the keys: when another sitter takes them, the first is told.
 
   Settings (main LSpos / AVpos notecard, optional):
       COMMANDS <channel>   channel of the commands (default 1888; 0 = off)
@@ -83,27 +84,27 @@ local notecard = posCard()
 local notecard_key = tostring(ll.GetInventoryKey(notecard))
 
 local function parseLine(data: string)
-    local diamond = ll.SubStringIndex(data, "◆")
+    -- the text after the first "◆" (byte search: notecard lines are valid UTF-8)
+    local diamond = string.find(data, "◆", 1, true)
     if diamond then
-        data = ll.GetSubString(data, diamond + 1, -1)
+        data = string.sub(data, diamond + #"◆")
     end
     data = ll.StringTrim(data, STRING_TRIM)
     local command, rest = string.match(data, "^(%S+)%s*(.*)$")
-    if command == nil then
-        return
-    end
-    local first = ll.StringTrim(string.match(rest or "", "^([^|]*)") or "", STRING_TRIM)
-    if command == "COMMANDS" then
-        channel = if first == "" then DEFAULT_CHANNEL else int(first)
-        channel_line = true
-    elseif command == "ROLES" then
+    if command == "ROLES" then
         ROLES = table.concat(ll.ParseString2List(rest, { "|", " " }, {}))
-    elseif command == "AMENU" then
-        AMENU = int(first)
-    elseif command == "SWAP" then
-        SWAP = int(first)
-    elseif command == "ONSIT" then
-        ONSIT = first
+    elseif command == "COMMANDS" or command == "AMENU" or command == "SWAP" or command == "ONSIT" then
+        local first = ll.StringTrim(string.match(rest or "", "^([^|]*)") or "", STRING_TRIM)
+        if command == "COMMANDS" then
+            channel = if first == "" then DEFAULT_CHANNEL else int(first)
+            channel_line = true
+        elseif command == "AMENU" then
+            AMENU = int(first)
+        elseif command == "SWAP" then
+            SWAP = int(first)
+        else
+            ONSIT = first
+        end
     end
 end
 
@@ -151,11 +152,11 @@ local KEYS = bit32.bor(CONTROL_FWD, CONTROL_BACK, CONTROL_LEFT, CONTROL_RIGHT,
     CONTROL_ROT_LEFT, CONTROL_ROT_RIGHT, CONTROL_UP, CONTROL_DOWN)
 -- Seated, Left/Right arrows give CONTROL_ROT_LEFT/RIGHT and Shift+Left/Right (strafe)
 -- CONTROL_LEFT/RIGHT: those turn the pose. (Shift with the other keys can't be told apart.)
-local KEY_NAMES = {
-    { CONTROL_FWD, "fwd" }, { CONTROL_BACK, "back" },
-    { CONTROL_ROT_LEFT, "left" }, { CONTROL_ROT_RIGHT, "right" },
-    { CONTROL_LEFT, "turnleft" }, { CONTROL_RIGHT, "turnright" },
-    { CONTROL_UP, "up" }, { CONTROL_DOWN, "down" },
+local KEY_NAMES = { -- control bit, name, ...
+    CONTROL_FWD, "fwd", CONTROL_BACK, "back",
+    CONTROL_ROT_LEFT, "left", CONTROL_ROT_RIGHT, "right",
+    CONTROL_LEFT, "turnleft", CONTROL_RIGHT, "turnright",
+    CONTROL_UP, "up", CONTROL_DOWN, "down",
 }
 local keysWho = ""     -- sitter whose keys we have (or asked for)
 local keysOn = false
@@ -191,7 +192,12 @@ local function keysIdle()
 end
 
 local function keysStart(k: string)
-    keysOff()
+    -- FIX: the sitter who had the keys was not told when another sitter took them
+    if keysWho ~= "" and keysWho ~= k then
+        keysOff("Keys off: " .. ll.Key2Name(K(k)) .. " is using the keys now.")
+    else
+        keysOff()
+    end
     keysWho = k
     -- granted automatically to an avatar sitting on the object
     ll.RequestPermissions(K(k), PERMISSION_TAKE_CONTROLS)
@@ -220,9 +226,9 @@ LLEvents:on("control", function(avatar: uuid, level: number, edge: number)
         bits = level
     end
     local pressed = {}
-    for _, kn in KEY_NAMES do
-        if bit32.band(bits, kn[1]) ~= 0 then
-            table.insert(pressed, kn[2])
+    for i = 1, #KEY_NAMES, 2 do
+        if bit32.band(bits, KEY_NAMES[i]) ~= 0 then
+            table.insert(pressed, KEY_NAMES[i + 1])
         end
     end
     if #pressed > 0 then
@@ -236,14 +242,6 @@ end)
 -- commands
 --------------------------------------------------------------------------
 local HELP = "menu, adjust, keys, swap, next, prev, rlv, help"
-
-local function sitterCount(): number
-    local n = 1
-    while hasScript(sit_script .. " " .. tostring(n)) do
-        n += 1
-    end
-    return n
-end
 
 local function runCommand(k: string, cmd: string)
     local n = sitterOf(k)
@@ -279,7 +277,7 @@ local function runCommand(k: string, cmd: string)
     elseif cmd == "swap" then
         if hasScript(select_script) then
             ll.MessageLinked(LINK_SET, 90009, k, k)
-        elseif SWAP ~= 0 and string.sub(ONSIT, 1, 3) ~= "ASK" and sitterCount() > 1 then
+        elseif SWAP ~= 0 and string.sub(ONSIT, 1, 3) ~= "ASK" and hasScript(sit_script .. " 1") then -- more than one seat
             ll.MessageLinked(LINK_SET, 90101, seat .. "|[SWAP]|" .. k, k)
         else
             no()

@@ -180,7 +180,7 @@ ONTOUCH NONE
 TIMELOCK 5
 ONCAPTURE @unsit=n|@fartouch=n
 ```
-> **Important:** RLV settings are not printed out during settings [DUMP]! Remember to leave your settings at the top of the notecard. (LuaSitter: `[LS]root-RLV` includes them in the [DUMP]; see the [LuaSitter notes](#luasitter-notes).)
+> **Important:** RLV settings are not printed out during settings [DUMP]! Remember to leave your settings at the top of the notecard. (LuaSitter: the [DUMP] includes them; see the [LuaSitter notes](#luasitter-notes).)
 
 > **Tip:** For more examples, see the [[AV]control examples](avsitter2_control.md#examples) provided to you in the AVcontrol [BOX].
 
@@ -244,16 +244,24 @@ Example of use in "normal" furniture (SUBCONTROL 1, ONTOUCH NONE, ONSIT ASKONLY)
 
 ## LuaSitter notes
 
-- `[AV]root-RLV` and `[AV]root-RLV-extra` are one script in LuaSitter: `[LS]root-RLV`. The Restrict and Un/Dress menus are always available.
-- `[AV]root-control` is `[LS]root-control`, a separate script, because Menu Control can be used without RLV.
-- **Captives return to their pose:** an RLV captive who stands up or logs off and comes back is restored to the pose they had (AVsitter PR #149 by Chorazin Allen, with a bug fix).
-- **DUMP includes RLV settings:** the RLV lines of the AVpos notecard (RLV, SUBCONTROL, HTEXT, DOMPOSE, SUBPOSE, ONTOUCH, RECAPTURE, TIMELOCK, ONCAPTURE, ONRELEASE, WAITPOSE) are written by DUMP (AVsitter issue #18). ROLES and ONSIT are written too, by `[LS]sit`.
-- Link message 90015 (trigger [STOP]) is supported.
-- **Menu button names.** Some buttons have different names in LuaSitter, and each menu explains its buttons:
+- **Scripts:** `[AV]root-RLV` and `[AV]root-RLV-extra` are one script, `[LS]root-RLV`, so the Restrict and Un/Dress menus are always available. `[AV]root-control`, `[AV]LockGuard`, `[AV]LockGuard-object`, `[AV]LockMeister` and `[AV]Xcite!` are `[LS]root-control`, `[LS]LockGuard`, `[LS]LockGuard-object`, `[LS]LockMeister` and `[LS]Xcite!`.
+- **DUMP includes the RLV settings** (RLV, SUBCONTROL, HTEXT, DOMPOSE, SUBPOSE, ONTOUCH, RECAPTURE, TIMELOCK, ONCAPTURE, ONRELEASE, WAITPOSE, plus ROLES and ONSIT), so you don't need to keep them at the top of the notecard by hand.
+- **Captives return to their pose:** an RLV captive who stands up or logs off and comes back is put back in the pose they had.
+- **Link message 90015** triggers [STOP], like the [STOP] button.
+- **RLV behaviour that differs from AVsitter** (these were AVsitter bugs):
+  - Saving, adding or renaming the pose notecard while someone is captured releases the captives first (ONRELEASE commands, release sent to their relay, "… was released." in chat).
+  - When the timelock runs out, captives who are logged off are released too.
+  - While the menu is locked, only the controller can use [STOP] in the pose menu; anyone else is told the item is locked.
+  - Capturing from the menu locks the menu only when the relay confirms the capture. A refused capture leaves the menu unlocked.
+  - The capture-status channel accepts one answer per capture, so a second relay, or the captive typing on that channel, cannot restart a timelock the controller stopped.
+  - The Restrict and Un/Dress menus close when their captive is released or someone else takes control of the menu.
+  - Time added in the Timelock menu counts down even when the notecard has no TIMELOCK line.
+- **Menu button names.** Some buttons have clearer names, and each RLV menu shows where you are (for example "RLV ▸ Bob ▸ Timelock"), the status (captured, timelock, who holds the menu) and what each button does:
   - pose menu: **RLV ▸** (AVsitter: "Control...") opens the RLV menu;
-  - RLV menu: **◂ Poses** (AVsitter: "Menu...") goes back to the pose menu of that avatar; **Capture** / **Release** (AVsitter: "Capture!" / "Release!"); **Lock menu** / **Unlock menu** (AVsitter: "Take Keys" / "Drop Keys");
+  - RLV menu: **◂ Poses** (AVsitter: "Menu...") goes back to that avatar's pose menu; **Capture** / **Release** (AVsitter: "Capture!" / "Release!"); **Lock menu** / **Unlock menu** (AVsitter: "Take Keys" / "Drop Keys");
   - avatar lists: **Capture new…** (AVsitter: "Capture...").
 
-  Each RLV menu starts with where you are (for example "RLV ▸ Bob ▸ Timelock") and shows the status (captured, timelock, who holds the menu). The AVsitter button names are also accepted, and link message 90100 carries "Control..." for LSL plugins, as in AVsitter.
-- `[AV]LockGuard`, `[AV]LockGuard-object`, `[AV]LockMeister` and `[AV]Xcite!` are `[LS]LockGuard`, `[LS]LockGuard-object`, `[LS]LockMeister` and `[LS]Xcite!`. The Xcite settings notecard is `[LS]Xcite_settings` (an `[AV]Xcite_settings` notecard is read when there is no `[LS]` one).
-- **Chains for all sitters from one script:** `[LS]chains` sets up LockGuard and LockMeister chains from a notecard, and can be used instead of `[LS]LockGuard` / `[LS]LockMeister` (not together with them). See [Chains](../luasitter/chains.md).
+  The AVsitter button names are also accepted, and link message 90100 still carries "Control..." for LSL plugins.
+- **`[LS]root-control`:** sitters whose names start the same way get separate buttons in "Which avatar?".
+- **`[LS]Xcite!`:** the settings notecard is `[LS]Xcite_settings` (an `[AV]Xcite_settings` notecard is read when there is no `[LS]` one). An `XCITE *|<sitter>|...` line (the default for all poses of one sitter) is used, arousal is sent only for sitters still seated, and `/10` and higher in XCITE texts name the right sitter.
+- **Chains for all sitters from one script:** `[LS]chains` sets up LockGuard and LockMeister chains from a notecard. Use it instead of `[LS]LockGuard` / `[LS]LockMeister`, not together with them. See [Chains](../luasitter/chains.md).

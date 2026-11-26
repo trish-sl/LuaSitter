@@ -78,17 +78,36 @@
       (as pasted from a DUMP), like [LS]sit accepts.
     - The extra menus' llSleep(2)/llSleep(4) are timers (the merged script
       must stay responsive).
+    - Editing (or adding / renaming) the pose notecard while someone is
+      captured releases the captives (ONRELEASE + !release) before the script
+      resets; upstream forgot them and left them restricted.
+    - When the timelock runs out, captives who are away (logged off, crashed)
+      are released too, so their relay is not answered !pong on relog
+      (upstream recaptured them with no time limit).
+    - The [STOP] button of the pose menu (90100 "[STOP]") respects the menu
+      lock like 90015: an avatar other than the controller is refused while
+      the menu is locked. A 90100 [STOP] whose id is not an avatar key (sent
+      by a plugin on its own) still stops, as upstream.
+    - The Restrict / Un/Dress menu is closed when its captive is released or
+      another avatar takes control, and its answers are ignored when the
+      avatar is no longer a captive (menus opened by the own Restrict /
+      Un/Dress buttons only: a third-party 90208 / 90209 menu may be for an
+      avatar who is not a captive here, as upstream).
+    - The capture status channel accepts one answer per capture sent to an
+      avatar (@getstatus); later answers (a second relay, the captive typing
+      on the channel) no longer start a stopped timelock.
+    - A capture from the menu locks the menu when the capture is confirmed,
+      not when "Capture" is pressed: a refused capture no longer leaves the
+      menu locked with nobody captured.
+    - After a reset while avatars sit (a notecard save), the ask-role and
+      relay-check listens are opened at start; upstream opened them only when
+      someone sat or stood, so no relay was heard until then.
 ]]
 
 local product = "LuaSitter RLV"
 local version = "3.0-lua1"
 -- Pose notecard: "LSpos" (LuaSitter name) is used when present, else "AVpos" (AVsitter name).
--- posCard(n) gives the name of sitter n's own notecard: "LSpos sitter N".
-local function posCard(n: number?): string
-    if n then
-        -- per-sitter notecard: never "LSpos 1", the name Second Life gives a duplicate copy
-        return "LSpos sitter " .. tostring(n)
-    end
+local function posCard(): string
     if ll.GetInventoryType("LSpos") ~= INVENTORY_NOTECARD and ll.GetInventoryType("AVpos") == INVENTORY_NOTECARD then
         return "AVpos"
     end
@@ -105,7 +124,6 @@ local Dominant_name = "Dominant"
 local Submissive_name = "Submissive"
 local Submissive_name_plural = "submissives"
 local RELAY_CHANNEL = -1812221819
-local verbose = 0
 
 --------------------------------------------------------------------------
 -- helpers
@@ -120,11 +138,8 @@ local function isKey(s: string?): boolean
     return s ~= nil and s ~= "" and s ~= NULL and touuid(s) ~= nil
 end
 
-local function int(v: any): number
-    if type(v) == "number" then
-        return if v >= 0 then math.floor(v) else math.ceil(v)
-    end
-    local s = tostring(v or "")
+-- (every caller passes a string)
+local function int(s: string): number
     local sign, hex = string.match(s, "^%s*([-+]?)0[xX](%x+)")
     if hex then
         local n = tonumber(hex, 16) or 0
@@ -133,20 +148,6 @@ local function int(v: any): number
     return tonumber(string.match(s, "^%s*([-+]?%d+)")) or 0
 end
 
-local function L(t: {string}, i: number): string
-    if i < 0 then
-        i = #t + 1 + i
-    end
-    return t[i] or ""
-end
-
-local function contains(s: string, p: string): boolean
-    return string.find(s, p, 1, true) ~= nil
-end
-
-local function replace(s: string, search: string, rep: string): string
-    return ll.ReplaceSubString(s, search, rep, 0)
-end
 
 local function split(s: string, sep: string): {string}
     return ll.ParseStringKeepNulls(s, {sep}, {})
@@ -164,47 +165,6 @@ end
 
 local function randomChannel(): number
     return -(math.floor(ll.Frand(2147483520)) + 1)
-end
-
-local function readNotecard(name: string, onLine: (string, number) -> (), onDone: (number) -> ())
-    local lineNo = 1
-    local query: uuid? = nil
-    local handler: any = nil
-    local function finish()
-        if handler then
-            LLEvents:off("dataserver", handler)
-            handler = nil
-        end
-        onDone(lineNo - 1)
-    end
-    local function pump()
-        while true do
-            local data = ll.GetNotecardLineSync(name, lineNo)
-            if data == NAK then
-                query = ll.GetNotecardLine(name, lineNo)
-                return
-            elseif data == EOF then
-                finish()
-                return
-            end
-            onLine(data, lineNo)
-            lineNo += 1
-        end
-    end
-    handler = LLEvents:on("dataserver", function(qid: uuid, data: string)
-        if qid ~= query then
-            return
-        end
-        query = nil
-        if data == EOF then
-            finish()
-            return
-        end
-        onLine(data, lineNo)
-        lineNo += 1
-        pump()
-    end)
-    pump()
 end
 
 --------------------------------------------------------------------------
@@ -300,9 +260,6 @@ local function owner(): string
     return tostring(ll.GetOwner())
 end
 
-local function hasScript(name: string): boolean
-    return ll.GetInventoryType(name) == INVENTORY_SCRIPT
-end
 
 --------------------------------------------------------------------------
 -- state
@@ -358,6 +315,13 @@ local ping = ""
 local captureOnAsk = true
 local doNotSayReleaseMessage = 0
 local dumpLines: {string} = {} -- RLV-owned notecard lines, for the adjuster DUMP (issue #18)
+-- FIX: avatars sent @getstatus by capture_attempt whose answer is still expected; the
+-- status channel accepts one answer per capture (upstream accepted any answer, any time)
+local pendingCaptures: {[string]: boolean} = {}
+-- FIX: a menu capture locks the menu when it is confirmed (upstream: at once, also when
+-- the relay refused): the captive and the controller who asked
+local lockFor = ""
+local lockBy = ""
 
 -- PR #149: one record per captive (upstream: strided lists CAPTIVES [name, uuid] + CAPTIVE_POSES_FLAGS [pose, flag])
 local POSE_NORMAL = 0 -- record every pose played
@@ -381,42 +345,22 @@ local DUMP_COMMANDS: {[string]: boolean} = {
 --------------------------------------------------------------------------
 -- main RLV functions
 --------------------------------------------------------------------------
-local function Out(level: number, out: string)
-    if verbose >= level then
-        print(ll.GetScriptName() .. "[" .. version .. "]:" .. out)
-    end
-end
-
 local function relay(av: string, msg: string)
     ll.Say(RELAY_CHANNEL, "RLV," .. av .. "," .. msg)
 end
 
 local function shortName(id: string): string
-    return ll.GetSubString(replace(ll.Key2Name(K(id)), " Resident", ""), 1, 12)
+    return ll.GetSubString(ll.ReplaceSubString(ll.Key2Name(K(id)), " Resident", "", 0), 1, 12)
 end
 
-local function findCaptive(id: string): number?
+-- index and record of a captive
+local function findCaptive(id: string): (number?, Captive?)
     for i, c in CAPTIVES do
         if c.id == id then
-            return i
+            return i, c
         end
     end
-    return nil
-end
-
-local function captiveRecord(id: string): Captive?
-    local i = findCaptive(id)
-    return if i then CAPTIVES[i] else nil
-end
-
--- llDumpList2String(CAPTIVES, ",") of upstream's strided [name, uuid] list
-local function captivesCsv(): string
-    local t = {}
-    for _, c in CAPTIVES do
-        table.insert(t, c.name)
-        table.insert(t, c.id)
-    end
-    return table.concat(t, ",")
+    return nil, nil
 end
 
 local function humantime(): string
@@ -450,26 +394,21 @@ local function info_dialog(id: string, text: string)
     ll.Dialog(K(id), product .. " " .. version .. "\n\nSorry, " .. text .. ".\n", {"OK"}, -7947386)
 end
 
-local function ask_role(id: string)
-    ll.Dialog(K(id), product .. " " .. version .. "\n\nPlease select your role:\n", {Dominant_name, Submissive_name}, ASKROLE_CHANNEL)
-end
-
 local function sendDesignations()
     ll.MessageLinked(LINK_THIS, 90206, table.concat(DESIGNATIONS_NOW, "|"), "")
-end
-
--- LSL (string)vector format, as sent in 90207
-local function vecStr(v: vector): string
-    return string.format("<%.5f, %.5f, %.5f>", v.x, v.y, v.z)
 end
 
 local function hovertext()
     local text = ""
     local color = vector(0, 1, 0)
+    -- llDumpList2String(CAPTIVES, ",") of upstream's strided [name, uuid] list
+    local csv = table.create(#CAPTIVES * 2)
     if #CAPTIVES > 0 then
         local names = table.create(#CAPTIVES)
         for i, c in CAPTIVES do
             names[i] = "\"" .. c.name .. "\"\n"
+            csv[i * 2 - 1] = c.name
+            csv[i * 2] = c.id
         end
         text = "\n \nCaptive" .. (if #CAPTIVES > 1 then "s" else "") .. ":\n" .. table.concat(names)
         if TimelockSecUntilRelease ~= 0 then
@@ -494,9 +433,10 @@ local function hovertext()
     if HTEXT ~= 0 then
         ll.SetText(text .. string.rep("\n ", HTEXT - 1), color, 0.8) -- HTEXT - 1 blank lines below
     else
-        ll.MessageLinked(LINK_SET, 90207, text, vecStr(color))
+        -- LSL (string)vector format
+        ll.MessageLinked(LINK_SET, 90207, text, string.format("<%.5f, %.5f, %.5f>", color.x, color.y, color.z))
     end
-    ll.MessageLinked(LINK_SET, 90014, CONTROLLER .. "|" .. captivesCsv(), "")
+    ll.MessageLinked(LINK_SET, 90014, CONTROLLER .. "|" .. table.concat(csv, ","), "")
 end
 
 local function stopTimelock()
@@ -517,24 +457,50 @@ local function reset()
     hovertext()
 end
 
-local function unsit_all()
-    local i = ll.GetNumberOfPrims()
-    while ll.GetAgentSize(ll.GetLinkKey(i)) ~= ZERO_VECTOR do
-        ll.UnSit(ll.GetLinkKey(i))
-        i -= 1
-    end
+-- state of the Restrict and Un/Dress menus (X section below)
+local xProduct = "" -- "Un/Dress" or "Restrict" (menu title)
+local xController = ""
+local xSlave = ""
+local xMenu = ""
+local xOwn = false -- opened from this script's Restrict / Un/Dress buttons (not 90208 / 90209)
+local xMenuPage = 0
+local xMenuChannel = 0
+local xMenuHandle = 0
+local xStatusChannel = 0
+local xStatusHandle = 0
+local xFolderPath: {string} = {}
+local xFolderOptions: {string} = {}
+local xFolderNamesFullLength: {string} = {}
+local xPagedMenuText = ""
+local xPagedMenuButtons: {string} = {}
+
+local function xClose()
+    ll.ListenRemove(xMenuHandle)
+    ll.ListenRemove(xStatusHandle)
+    xMenuHandle = 0
+    xStatusHandle = 0
+    xSlave = ""
 end
 
 local function release(id: string, allowUnsit: boolean)
-    local index = findCaptive(id)
-    if index then
+    local index, c = findCaptive(id)
+    if index and c then
         table.remove(CAPTIVES, index)
         if doNotSayReleaseMessage == 0 then
-            ll.Say(0, ll.Key2Name(K(id)) .. " was released.")
+            local name = ll.Key2Name(K(id))
+            if name == "" then
+                name = c.name -- away (logged off): the name recorded at capture
+            end
+            ll.Say(0, name .. " was released.")
+        end
+        -- FIX: the Restrict / Un/Dress menu kept working after the release (upstream: until
+        -- the captive stood up), setting restrictions that nothing would lift
+        if id ~= "" and id == xSlave then
+            xClose()
         end
         relay(id, baseReleaseRestrictions)
         relay(id, "!release")
-        if allowUnsit and contains(baseReleaseRestrictions, "@unsit=force") then
+        if allowUnsit and string.find(baseReleaseRestrictions, "@unsit=force", 1, true) then
             ll.UnSit(K(id))
         end
     end
@@ -551,7 +517,12 @@ end
 
 local function stop()
     release_all()
-    unsit_all()
+    -- unsit everyone
+    local i = ll.GetNumberOfPrims()
+    while ll.GetAgentSize(ll.GetLinkKey(i)) ~= ZERO_VECTOR do
+        ll.UnSit(ll.GetLinkKey(i))
+        i -= 1
+    end
     reset()
 end
 
@@ -563,10 +534,14 @@ local function timelockTick()
     elseif TimelockSecUntilRelease ~= 0 then
         TimelockSecUntilRelease -= 1
         if TimelockSecUntilRelease == 0 then
+            -- FIX: upstream released only the captives who were sitting; one who was away
+            -- (logged off, crashed) stayed a captive, and with RECAPTURE 1 their relay was
+            -- answered !pong on relog: held again, with no timelock. Release them too (their
+            -- relay is sent the release, in case it is still listening).
             for i = #CAPTIVES, 1, -1 do
                 local c = CAPTIVES[i]
-                if c and table.find(SITTING_AVATARS, c.id) then
-                    release(c.id, true)
+                if c then
+                    release(c.id, table.find(SITTING_AVATARS, c.id) ~= nil)
                 end
             end
             keepRunning = false
@@ -584,6 +559,8 @@ end
 -- llSetTimerEvent(1) for the timelock
 local function startTimelock()
     stopTimelock()
+    -- a new closure per timer: task() coalesces a queued tick only with ticks of the same
+    -- timer, so a tick of a stopped timer still counts as before
     timelockTimer = LLTimers:every(1, task(function()
         timelockTick()
     end, true))
@@ -637,24 +614,6 @@ local function Timelock_menu()
     end
     text ..= "\n[BACK] = RLV menu"
     dialog(text, table.move(menu_items, 1, #menu_items, 4, {"[BACK]", pauseButton, hidButton}))
-end
-
-local function relay_select_menu()
-    menu = "SELECT"
-    local menu_items = {}
-    for i, k in DETECTED_AVATAR_KEYS do
-        if not table.find(SITTING_AVATARS, k) then
-            table.insert(menu_items, DETECTED_AVATAR_SHORTNAMES[i])
-        end
-    end
-    local text = "RLV ▸ Capture new\n\nNo RLV relays found in range (20 m)."
-    if #menu_items > 0 then
-        text = "RLV ▸ Capture new\n\nWho do you want to capture?\nOnly avatars wearing an RLV relay are listed."
-    end
-    if CONTROLLER == owner() and #SITTING_AVATARS == 0 then
-        table.insert(menu_items, "[SECURITY]")
-    end
-    dialog(text, menu_items)
 end
 
 -- The RLV menu of one avatar (SLAVE). LuaSitter: plain button names, and the text
@@ -735,11 +694,12 @@ end
 local function capture_attempt(id: string, target_sitter: string)
     if RLV_ON ~= 0 then
         relay(id, baseCaptureRestrictions)
+        pendingCaptures[id] = true -- FIX: one status answer is expected from this avatar
         ll.ListenRemove(GETCAPTURESTATUShandle)
         GETCAPTURESTATUShandle = ll.Listen(RELAY_GETCAPTURESTATUSchannel, "", NULL_KEY, "")
         relay(id, "@getstatus=" .. tostring(RELAY_GETCAPTURESTATUSchannel))
     end
-    if hasScript(main_script .. " 1") then
+    if ll.GetInventoryType(main_script .. " 1") == INVENTORY_SCRIPT then
         playpose(SUBPOSE, target_sitter)
     else
         playpose(SUBPOSE, id)
@@ -772,7 +732,22 @@ local function setSearchTimer(seconds: number)
     searchTimer = LLTimers:once(seconds, task(function()
         searchTimer = nil
         stopSearch()
-        relay_select_menu()
+        -- the capture menu (relay_select_menu)
+        menu = "SELECT"
+        local menu_items = {}
+        for i, k in DETECTED_AVATAR_KEYS do
+            if not table.find(SITTING_AVATARS, k) then
+                table.insert(menu_items, DETECTED_AVATAR_SHORTNAMES[i])
+            end
+        end
+        local text = "RLV ▸ Capture new\n\nNo RLV relays found in range (20 m)."
+        if #menu_items > 0 then
+            text = "RLV ▸ Capture new\n\nWho do you want to capture?\nOnly avatars wearing an RLV relay are listed."
+        end
+        if CONTROLLER == owner() and #SITTING_AVATARS == 0 then
+            table.insert(menu_items, "[SECURITY]")
+        end
+        dialog(text, menu_items)
     end))
 end
 
@@ -788,31 +763,16 @@ local function start_relay_search()
     setSearchTimer(1.5)
 end
 
-local function remove_script(reason: string)
-    local message = "\n" .. ll.GetScriptName() .. " ==Script Removed==\n\n" .. reason
-    ll.Dialog(ll.GetOwner(), message, {"OK"}, -3675)
-    ll.InstantMessage(ll.GetOwner(), message)
-    local o = owner()
-    if o ~= "b30c9262-9abf-4cd1-9476-adcf5723c029" and o ~= "f2e0ed5e-6592-4199-901d-a659c324ca94" then
-        ll.RemoveInventory(ll.GetScriptName())
-    end
-end
-
 local function new_controller(id: string)
+    -- FIX: the previous controller's Restrict / Un/Dress menu kept working (upstream)
+    if xSlave ~= "" and id ~= xController then
+        xClose()
+    end
     CONTROLLER = id
     controllerName = ll.Key2Name(K(CONTROLLER))
     ll.ListenRemove(menu_handle)
     menu_channel = randomChannel()
     menu_handle = ll.Listen(menu_channel, "", K(CONTROLLER), "")
-end
-
-local function no_sensor_results()
-    stopSearch() -- expecting_relay_results = FALSE (and drop the pending timeout)
-    local menu_items = {}
-    if CONTROLLER == owner() then
-        table.insert(menu_items, "[SECURITY]")
-    end
-    dialog("No avatars found in range!", menu_items)
 end
 
 local function get_unique_channels()
@@ -823,6 +783,15 @@ local function get_unique_channels()
     ll.ListenRemove(relay_handle)
     ping = "ping," .. tostring(ll.GetKey()) .. ",ping,ping"
     relay_handle = ll.Listen(RELAY_CHANNEL, "", NULL_KEY, ping)
+end
+
+-- Opens the ask-role and relay-check listens, used while avatars sit.
+local function openSeatedListens()
+    -- FIX: remove before re-adding (the LSL leaked two listens per link change)
+    ll.ListenRemove(ASKROLEhandle)
+    ll.ListenRemove(CHECKhandle)
+    ASKROLEhandle = ll.Listen(ASKROLE_CHANNEL, "", NULL_KEY, "")
+    CHECKhandle = ll.Listen(RELAY_CHECK_CHANNEL, "", NULL_KEY, "")
 end
 
 local function check_submissive()
@@ -840,30 +809,7 @@ local function check_submissive()
     slaveName = ll.Key2Name(K(SLAVE))
 end
 
--- One page of a menu with one button per sitter (upstream: at most 12 buttons).
--- When everything fits in one dialog (12 buttons) there is a single page.
--- Otherwise each page shows as many names as fit, padded with " ", then the
--- fixed buttons, then PAGE_PREV / PAGE_NEXT (pages wrap around).
 local PAGE_PREV, PAGE_NEXT = "[<<]", "[>>]"
-local function pageOf(items: {string}, fixed: {string}, page: number): ({string}, number)
-    local out = {}
-    if #items + #fixed <= 12 then
-        table.move(items, 1, #items, 1, out)
-        table.move(fixed, 1, #fixed, #out + 1, out)
-        return out, 0
-    end
-    local per = 12 - #fixed - 2
-    local pages = (#items + per - 1) // per
-    page %= pages
-    table.move(items, page * per + 1, math.min(page * per + per, #items), 1, out)
-    while #out < per do
-        table.insert(out, " ")
-    end
-    table.move(fixed, 1, #fixed, #out + 1, out)
-    table.insert(out, PAGE_PREV)
-    table.insert(out, PAGE_NEXT)
-    return out, page
-end
 
 local sub_select_page = 0 -- page of the "Which <submissive>?" menu
 
@@ -881,7 +827,7 @@ local function select_submissive_rlv()
             end
         end
     end
-    SITTERS_SHORTNAMES = menu_items -- not modified below (pageOf copies it)
+    SITTERS_SHORTNAMES = menu_items -- not modified below (the page is a copy)
     if #menu_items == 0 then
         text = "RLV ▸ there are no " .. string.lower(Submissive_name_plural) .. " sitting."
     end
@@ -894,8 +840,27 @@ local function select_submissive_rlv()
         check_submissive()
         return
     end
-    menu_items, sub_select_page = pageOf(menu_items, fixed, sub_select_page)
-    dialog(text, menu_items)
+    -- One page of the menu (upstream: at most 12 buttons). When everything fits in one
+    -- dialog (12 buttons) there is a single page. Otherwise each page shows as many
+    -- names as fit, padded with " ", then the fixed buttons, then PAGE_PREV /
+    -- PAGE_NEXT (pages wrap around).
+    local out = {}
+    local per = 12 - #fixed
+    if #menu_items > per then
+        per -= 2
+        sub_select_page %= (#menu_items + per - 1) // per
+        table.move(menu_items, sub_select_page * per + 1, math.min(sub_select_page * per + per, #menu_items), 1, out)
+        while #out < per do
+            table.insert(out, " ")
+        end
+        table.insert(fixed, PAGE_PREV)
+        table.insert(fixed, PAGE_NEXT)
+    else
+        table.move(menu_items, 1, #menu_items, 1, out)
+        sub_select_page = 0
+    end
+    table.move(fixed, 1, #fixed, #out + 1, out)
+    dialog(text, out)
 end
 
 local function find_seat(id: string, index: number, msg: string, captureSub: boolean)
@@ -921,7 +886,7 @@ local function find_seat(id: string, index: number, msg: string, captureSub: boo
             capture_attempt(id, tostring(first_available))
         end
         if first_available ~= index then
-            if hasScript(main_script .. " 1") then
+            if ll.GetInventoryType(main_script .. " 1") == INVENTORY_SCRIPT then
                 wait(1) -- upstream: llSleep(1)
                 ll.MessageLinked(LINK_SET, 90030, tostring(index), tostring(first_available))
                 ignorenextswap = true
@@ -944,14 +909,6 @@ local function find_seat(id: string, index: number, msg: string, captureSub: boo
     else
         ll.UnSit(K(id))
         info_dialog(id, "there no available seats for " .. (if msg == "D" then Dominant_name else Submissive_name))
-    end
-end
-
-local function back(id: string)
-    if table.find(SITTING_AVATARS, id) then
-        ll.MessageLinked(LINK_SET, 90005, "", id)
-    else
-        ll.MessageLinked(LINK_THIS, 90007, "", id)
     end
 end
 
@@ -1009,23 +966,6 @@ local iconFull = "●"
 local iconAdd = "[➕]"
 local iconSubtract = "[➖]"
 
-local X = {
-    product = "", -- "Un/Dress" or "Restrict" (menu title)
-    controller = "",
-    slave = "",
-    menu = "",
-    menuPage = 0,
-    menuChannel = 0,
-    menuHandle = 0,
-    statusChannel = 0,
-    statusHandle = 0,
-    folderPath = {} :: {string},
-    folderOptions = {} :: {string},
-    folderNamesFullLength = {} :: {string},
-    pagedMenuText = "",
-    pagedMenuButtons = {} :: {string},
-}
-
 -- FIX: llDialog refuses a button longer than 24 bytes (the whole menu fails). Upstream
 -- cut folder names to 13 characters, which is too long for names with accents or
 -- other non-ASCII characters. Cut whole characters until `s .. suffix` fits.
@@ -1043,123 +983,101 @@ local function xDialog(text: string, buttons: {string})
     while #buttons % 3 ~= 0 do
         table.insert(buttons, " ")
     end
-    ll.Dialog(K(X.controller), product .. " " .. X.product .. " " .. version .. "\n\n" .. text, orderButtons(buttons), X.menuChannel)
+    ll.Dialog(K(xController), product .. " " .. xProduct .. " " .. version .. "\n\n" .. text, orderButtons(buttons), xMenuChannel)
 end
 
 local function xPagedMenu()
-    local buttons = X.pagedMenuButtons
+    local buttons = xPagedMenuButtons
     local page = buttons
     local n = #buttons
     if n > 11 then
         local numberPages = (n + 8) // 9
-        if X.menuPage >= numberPages then
-            X.menuPage = 0
-        elseif X.menuPage < 0 then
-            X.menuPage = numberPages - 1
+        if xMenuPage >= numberPages then
+            xMenuPage = 0
+        elseif xMenuPage < 0 then
+            xMenuPage = numberPages - 1
         end
-        page = table.move(buttons, X.menuPage * 9 + 1, math.min(X.menuPage * 9 + 9, n), 1, {})
+        page = table.move(buttons, xMenuPage * 9 + 1, math.min(xMenuPage * 9 + 9, n), 1, {})
         while #page < 9 do
             table.insert(page, " ")
         end
         table.insert(page, "[<<]")
         table.insert(page, "[>>]")
     end
-    xDialog(X.pagedMenuText, table.move(page, 1, #page, 2, {"[BACK]"}))
-end
-
-local function xNewPagedMenu(text: string, menu_items: {string})
-    X.pagedMenuText = text
-    X.pagedMenuButtons = menu_items
-    X.menuPage = 0
-    xPagedMenu()
-end
-
-local function xRemoveMenu(worn: string, slots: {string})
-    local menu_items = {}
-    for i, slot in slots do
-        if slot ~= "" and string.sub(worn, i, i) == "1" then
-            table.insert(menu_items, slot)
-        end
-    end
-    local text = "'s RLV setup may prevent some items from being removed.\n\nSelect an item to remove:"
-    if #menu_items == 0 then
-        text = " is not wearing any items to " .. string.lower(X.menu) .. "."
-    end
-    xNewPagedMenu(X.menu .. " menu for " .. ll.Key2Name(K(X.slave)) .. "\n\nThe captive" .. text, menu_items)
+    xDialog(xPagedMenuText, table.move(page, 1, #page, 2, {"[BACK]"}))
 end
 
 local function xMainMenu()
-    X.menu = ""
-    xDialog("Un/Dress menu for " .. ll.Key2Name(K(X.slave)), {"[BACK]", "Browse #RLV", "Fast Strip", "Undress", "Detach"})
-end
-
-local function xGetInvWorn(slave: string, path: string, channel: number)
-    relay(slave, "@getinvworn:" .. path .. "=" .. tostring(channel))
+    xMenu = ""
+    xDialog("Un/Dress menu for " .. ll.Key2Name(K(xSlave)), {"[BACK]", "Browse #RLV", "Fast Strip", "Undress", "Detach"})
 end
 
 -- upstream: link messages 90208 (Un/Dress) / 90209 (Restrict) to [AV]root-RLV-extra
-local function xOpen(slave: string, controller: string, title: string, undress: boolean)
-    X.slave = slave
-    X.controller = controller
-    X.product = title
-    ll.ListenRemove(X.menuHandle)
-    ll.ListenRemove(X.statusHandle)
-    X.menuChannel = randomChannel()
-    X.menuHandle = ll.Listen(X.menuChannel, "", K(X.controller), "")
-    X.statusChannel = 64 + math.floor(ll.Frand(999999936)) -- 999999936 = max float < 1e9
-    X.statusHandle = ll.Listen(X.statusChannel, "", NULL_KEY, "")
+local function xOpen(slave: string, controller: string, title: string, undress: boolean, own: boolean)
+    xOwn = own
+    xSlave = slave
+    xController = controller
+    xProduct = title
+    ll.ListenRemove(xMenuHandle)
+    ll.ListenRemove(xStatusHandle)
+    xMenuChannel = randomChannel()
+    xMenuHandle = ll.Listen(xMenuChannel, "", K(xController), "")
+    xStatusChannel = 64 + math.floor(ll.Frand(999999936)) -- 999999936 = max float < 1e9
+    xStatusHandle = ll.Listen(xStatusChannel, "", NULL_KEY, "")
     if undress then
         xMainMenu()
     else
-        X.menu = "Restrict"
-        relay(X.slave, "@getstatus=" .. tostring(X.statusChannel))
+        xMenu = "Restrict"
+        relay(xSlave, "@getstatus=" .. tostring(xStatusChannel))
     end
 end
 
-local function xClose()
-    ll.ListenRemove(X.menuHandle)
-    ll.ListenRemove(X.statusHandle)
-    X.menuHandle = 0
-    X.statusHandle = 0
-    X.slave = ""
-end
-
 local function xMenuListen(msg: string)
+    -- FIX: ignore a stale menu whose avatar is no longer a captive (upstream kept sending
+    -- restrictions to their relay, which nothing would ever release). Only for menus
+    -- opened from the own Restrict / Un/Dress buttons: a third-party script's 90208 /
+    -- 90209 may open them for an avatar who is not a captive here, as upstream
+    -- [AV]root-RLV-extra allowed (such a menu still closes when its avatar is released).
+    if xOwn and not findCaptive(xSlave) then
+        xClose()
+        return
+    end
     local command
     if msg == "[>>]" or msg == "[<<]" then
         if msg == "[<<]" then
-            X.menuPage -= 1
+            xMenuPage -= 1
         else
-            X.menuPage += 1
+            xMenuPage += 1
         end
         xPagedMenu()
-    elseif X.menu == "Browse #RLV" then
-        local index = table.find(X.folderOptions, msg)
-        if index then
-            table.insert(X.folderPath, X.folderNamesFullLength[index])
-            xGetInvWorn(X.slave, table.concat(X.folderPath, "/"), X.statusChannel)
-        elseif msg == "[BACK]" then
-            if #X.folderPath == 0 then
-                xMainMenu()
+    elseif xMenu == "Browse #RLV" then
+        local index = table.find(xFolderOptions, msg)
+        if index or (msg == "[BACK]" and #xFolderPath > 0) then
+            -- open the subfolder, or go up one folder
+            if index then
+                table.insert(xFolderPath, xFolderNamesFullLength[index])
             else
-                table.remove(X.folderPath)
-                xGetInvWorn(X.slave, table.concat(X.folderPath, "/"), X.statusChannel)
+                table.remove(xFolderPath)
             end
+            relay(xSlave, "@getinvworn:" .. table.concat(xFolderPath, "/") .. "=" .. tostring(xStatusChannel))
+        elseif msg == "[BACK]" then
+            xMainMenu()
         elseif msg == iconAdd or msg == iconSubtract then
             command = if msg == iconSubtract then "detach" else "attach"
-            local slave, path, channel = X.slave, table.concat(X.folderPath, "/"), X.statusChannel
+            local slave, path = xSlave, table.concat(xFolderPath, "/")
+            local get = "@getinvworn:" .. path .. "=" .. tostring(xStatusChannel)
             relay(slave, "@" .. command .. ":" .. path .. "=force")
             LLTimers:once(4, task(function() -- upstream: llSleep(4)
-                xGetInvWorn(slave, path, channel)
+                relay(slave, get)
             end))
         end
     elseif msg == "[BACK]" then
-        if X.menu == "Restrict" or X.menu == "" then
-            controlMenu(X.controller, X.slave) -- upstream: 90100 "0|Control...|<captive>"
+        if xMenu == "Restrict" or xMenu == "" then
+            controlMenu(xController, xSlave) -- upstream: 90100 "0|Control...|<captive>"
         else
             xMainMenu()
         end
-    elseif X.menu == "Detach" or X.menu == "Undress" then
+    elseif xMenu == "Detach" or xMenu == "Undress" then
         command = "outfit"
         local index = table.find(CLOTHING_LAYERS, msg)
         if not index then
@@ -1167,34 +1085,34 @@ local function xMenuListen(msg: string)
             command = "attach"
         end
         if index then
-            local slave, channel, cmd = X.slave, X.statusChannel, command
+            local slave, channel, cmd = xSlave, xStatusChannel, command
             relay(slave, "@rem" .. cmd .. ":" .. msg .. "=force")
             LLTimers:once(2, task(function() -- upstream: llSleep(2)
                 relay(slave, "@get" .. cmd .. "=" .. tostring(channel))
             end))
         end
     elseif msg == "Detach" or msg == "Undress" or msg == "Browse #RLV" then
-        X.menu = msg
-        X.folderPath = {}
+        xMenu = msg
+        xFolderPath = {}
         command = if msg == "Detach" then "getattach" elseif msg == "Browse #RLV" then "getinvworn" else "getoutfit"
-        relay(X.slave, "@" .. command .. "=" .. tostring(X.statusChannel))
+        relay(xSlave, "@" .. command .. "=" .. tostring(xStatusChannel))
     elseif msg == "Fast Strip" then
-        X.menu = "fs"
+        xMenu = "fs"
         xDialog("Are you really sure? This will try to remove almost everything the avatar is wearing.", {"[BACK]", "YES!"})
     elseif msg == "YES!" then
         for _, layer in CLOTHING_LAYERS do
             if layer ~= "" then
-                relay(X.slave, "@remoutfit:" .. layer .. "=force")
+                relay(xSlave, "@remoutfit:" .. layer .. "=force")
             end
         end
         for _, point in ATTACHMENT_POINTS do
             if point ~= "" and point ~= "skull" then -- skull (index 2) is spared
-                relay(X.slave, "@remattach:" .. point .. "=force")
+                relay(xSlave, "@remattach:" .. point .. "=force")
             end
         end
         xMainMenu()
     else
-        local word = L(ll.ParseString2List(msg, {" "}, {}), 2)
+        local word = ll.ParseString2List(msg, {" "}, {})[2] or ""
         local r: Restriction? = nil
         for _, candidate in RLV_RESTRICTIONS do
             if candidate.label == word then
@@ -1205,32 +1123,52 @@ local function xMenuListen(msg: string)
         if r then
             local subRestrictions = ll.ParseString2List(r.commands, {","}, {})
             local param = "n"
-            local chatText = replace(ll.Key2Name(K(X.slave)), " Resident", "") .. " is "
-            if contains(msg, iconActive) then
+            local chatText = ll.ReplaceSubString(ll.Key2Name(K(xSlave)), " Resident", "", 0) .. " is "
+            if string.find(msg, iconActive, 1, true) then
                 param = "y"
                 chatText ..= "no longer "
             end
             for _, sub in subRestrictions do
-                relay(X.slave, "@" .. sub .. "=" .. param)
+                relay(xSlave, "@" .. sub .. "=" .. param)
             end
             ll.Say(0, chatText .. "restricted from " .. r.description .. ".")
-            relay(X.slave, "@getstatus=" .. tostring(X.statusChannel))
+            relay(xSlave, "@getstatus=" .. tostring(xStatusChannel))
         end
     end
 end
 
 local function xStatusListen(msg: string)
-    if X.menu == "Browse #RLV" then
-        X.folderOptions = {}
-        X.folderNamesFullLength = {}
-        local buttons = {}
+    if xMenu == "Restrict" then
+        local currentRestrictions = ll.ParseString2List(msg, {"/"}, {})
+        local menu_items = {"[BACK]"}
+        for _, r in RLV_RESTRICTIONS do
+            local inActive = false
+            for _, sub in ll.ParseString2List(r.commands, {","}, {}) do
+                if not table.find(currentRestrictions, sub) then
+                    inActive = true
+                    break
+                end
+            end
+            local btntext = (if inActive then iconInactive else iconActive) .. r.label
+            -- padded to 20 characters (labels are valid UTF-8)
+            table.insert(menu_items, btntext .. string.rep(" ", 20 - (utf8.len(btntext) or 0)) .. ".")
+        end
+        xDialog("RLV for " .. ll.Key2Name(K(xSlave)) .. "\n\n" .. iconInactive .. "= Allowed\n" .. iconActive .. "= Restricted", menu_items)
+        return
+    end
+    -- the other menus are paged
+    local text
+    local buttons = {}
+    if xMenu == "Browse #RLV" then
+        xFolderOptions = {}
+        xFolderNamesFullLength = {}
         local results = split(msg, ",")
         local folderInfo = ""
         local subInfo = ""
         for i, result in results do
             local item = split(result, "|")
-            local folder = L(item, 1)
-            local worn = int(L(item, 2))
+            local folder = item[1] or ""
+            local worn = int(item[2] or "")
             local wornThis = worn // 10
             local wornSub = worn % 10
             local icon = "no items"
@@ -1248,12 +1186,12 @@ local function xStatusListen(msg: string)
                     -- two folders cut to the same label: number the later ones, so each
                     -- button still opens its own folder
                     local copy = 1
-                    while table.find(X.folderOptions, label) do
+                    while table.find(xFolderOptions, label) do
                         copy += 1
                         label = fitButton(base, "~" .. tostring(copy))
                     end
-                    table.insert(X.folderOptions, label)
-                    table.insert(X.folderNamesFullLength, folder)
+                    table.insert(xFolderOptions, label)
+                    table.insert(xFolderNamesFullLength, folder)
                     subInfo = "\nSubfolders:\n" .. iconEmpty .. " = none worn\n" .. iconHalf .. " = some worn\n" .. iconFull .. " = all worn"
                 end
             else
@@ -1269,35 +1207,34 @@ local function xStatusListen(msg: string)
                     table.insert(buttons, iconSubtract)
                     folderInfo = "\n" .. iconAdd .. " = wear\n" .. iconSubtract .. " = remove\n"
                 end
-                msg = "Folder: /" .. table.concat(X.folderPath, "/") .. "\n[" .. icon .. "]\n" .. folderInfo
+                msg = "Folder: /" .. table.concat(xFolderPath, "/") .. "\n[" .. icon .. "]\n" .. folderInfo
             end
         end
-        if #X.folderOptions == 0 and #buttons == 0 then
+        if #xFolderOptions == 0 and #buttons == 0 then
             msg = "#RLV folder empty"
         end
-        table.move(X.folderOptions, 1, #X.folderOptions, #buttons + 1, buttons)
-        xNewPagedMenu(msg .. subInfo, buttons)
-    elseif X.menu == "Detach" then
-        xRemoveMenu(msg, ATTACHMENT_POINTS)
-    elseif X.menu == "Undress" then
-        xRemoveMenu(msg, CLOTHING_LAYERS)
-    elseif X.menu == "Restrict" then
-        local currentRestrictions = ll.ParseString2List(msg, {"/"}, {})
-        local menu_items = {"[BACK]"}
-        for _, r in RLV_RESTRICTIONS do
-            local inActive = false
-            for _, sub in ll.ParseString2List(r.commands, {","}, {}) do
-                if not table.find(currentRestrictions, sub) then
-                    inActive = true
-                    break
-                end
+        table.move(xFolderOptions, 1, #xFolderOptions, #buttons + 1, buttons)
+        text = msg .. subInfo
+    elseif xMenu == "Detach" or xMenu == "Undress" then
+        -- the worn items that can be removed (msg: one "0"/"1" per slot)
+        local slots: {string} = if xMenu == "Detach" then ATTACHMENT_POINTS else CLOTHING_LAYERS
+        for i, slot in slots do
+            if slot ~= "" and string.sub(msg, i, i) == "1" then
+                table.insert(buttons, slot)
             end
-            local btntext = (if inActive then iconInactive else iconActive) .. r.label
-            -- padded to 20 characters (labels are valid UTF-8)
-            table.insert(menu_items, btntext .. string.rep(" ", 20 - (utf8.len(btntext) or 0)) .. ".")
         end
-        xDialog("RLV for " .. ll.Key2Name(K(X.slave)) .. "\n\n" .. iconInactive .. "= Allowed\n" .. iconActive .. "= Restricted", menu_items)
+        text = "'s RLV setup may prevent some items from being removed.\n\nSelect an item to remove:"
+        if #buttons == 0 then
+            text = " is not wearing any items to " .. string.lower(xMenu) .. "."
+        end
+        text = xMenu .. " menu for " .. ll.Key2Name(K(xSlave)) .. "\n\nThe captive" .. text
+    else
+        return
     end
+    xPagedMenuText = text
+    xPagedMenuButtons = buttons
+    xMenuPage = 0
+    xPagedMenu()
 end
 
 --------------------------------------------------------------------------
@@ -1321,7 +1258,7 @@ local function parseLine(raw: string)
         rest = data
     end
     local parts = ll.ParseStringKeepNulls(rest, {" | ", " |", "| ", "|"}, {})
-    local part0 = ll.GetSubString(ll.StringTrim(L(parts, 1), STRING_TRIM), 1, 23)
+    local part0 = ll.GetSubString(ll.StringTrim(parts[1] or "", STRING_TRIM), 1, 23)
     if DUMP_COMMANDS[command] then
         table.insert(dumpLines, data)
     end
@@ -1395,11 +1332,11 @@ local function onLinkMessage(sender: number, num: number, msg: string, id: strin
     elseif num == 90045 then
         if sender == ll.GetLinkNumber() then
             local data = split(msg, "|")
-            SITTERS = split(L(data, 5), "@")
+            SITTERS = split(data[5] or "", "@")
             -- PR #149: keep / restore the captive's pose
-            local c = captiveRecord(id)
+            local _, c = findCaptive(id)
             if c then
-                local new_pose = L(data, 2) -- FIX: PR #149 declared it inside the first branch only
+                local new_pose = data[2] or "" -- FIX: PR #149 declared it inside the first branch only
                 if c.flag == POSE_RETURNED then
                     if new_pose ~= c.pose and c.pose ~= "" and c.tries < MAX_RESTORE_TRIES then
                         -- reapply the previous pose
@@ -1434,13 +1371,13 @@ local function onLinkMessage(sender: number, num: number, msg: string, id: strin
             if onSit == "CAPIFSUB" then
                 find_seat(id, one, at0(DESIGNATIONS_NOW, one), true)
             elseif onSit == "ASK" then
-                ask_role(id)
+                ll.Dialog(K(id), product .. " " .. version .. "\n\nPlease select your role:\n", {Dominant_name, Submissive_name}, ASKROLE_CHANNEL) -- ask the role
             elseif onSit == "NONE" then
                 set0(DESIGNATIONS_NOW, one, id)
             end
         end
         -- PR #149: a captive has just sat again, restore their last pose
-        local c = captiveRecord(id)
+        local _, c = findCaptive(id)
         if c and c.flag == POSE_GONE then
             c.flag = POSE_RETURNED
             c.tries = 0
@@ -1463,12 +1400,17 @@ local function onLinkMessage(sender: number, num: number, msg: string, id: strin
             sendDesignations()
         end
         -- PR #149: a captive has just unsat / logged off, remember to restore their pose
-        local c = captiveRecord(id)
+        local _, c = findCaptive(id)
         if c then
             c.flag = POSE_GONE
         end
+        -- FIX: a capture of this avatar that was not confirmed is over
+        pendingCaptures[id] = nil
+        if lockFor == id then
+            lockFor = ""
+        end
         -- upstream: in [AV]root-RLV-extra
-        if id == X.slave then
+        if id == xSlave then
             xClose()
         end
     elseif num == 90012 then
@@ -1506,7 +1448,7 @@ local function onLinkMessage(sender: number, num: number, msg: string, id: strin
                     return
                 end
                 if onSit == "ASK" and designationIndex == -1 then
-                    ask_role(id)
+                    ll.Dialog(K(id), product .. " " .. version .. "\n\nPlease select your role:\n", {Dominant_name, Submissive_name}, ASKROLE_CHANNEL) -- ask the role
                     return
                 end
             else
@@ -1545,14 +1487,21 @@ local function onLinkMessage(sender: number, num: number, msg: string, id: strin
         doNotSayReleaseMessage = 0
     elseif num == 90100 then
         local data = ll.ParseString2List(msg, {"|"}, {})
-        local button = L(data, 2)
+        local button = data[2] or ""
         if button == "[STOP]" then
             if isSub(id, true) then
                 return
             end
+            -- FIX: upstream ignored the menu lock here (90015 checks it): another dominant's
+            -- [STOP] freed the controller's captives. An id that is not an avatar key (a
+            -- plugin stopping on its own) still stops, as upstream.
+            if controllerHasKeys and isKey(id) and id ~= CONTROLLER then
+                info_dialog(id, "this item is locked by " .. controllerName)
+                return
+            end
             stop()
         elseif button == "Control..." then
-            controlMenu(id, L(data, 3))
+            controlMenu(id, data[3] or "")
         end
     elseif num == 90201 then
         playpose(WAITPOSE, "")
@@ -1564,7 +1513,7 @@ local function onLinkMessage(sender: number, num: number, msg: string, id: strin
     elseif num == 90208 or num == 90209 then
         -- not sent by this script; answered for third-party scripts
         local data = split(id, "|")
-        xOpen(L(data, 1), L(data, 2), L(data, 3), num == 90208)
+        xOpen(data[1] or "", data[2] or "", data[3] or "", num == 90208, false)
     elseif num == 90020 then
         -- DUMP for [LS]adjuster (issue #18)
         if id == ll.GetScriptName() then
@@ -1584,8 +1533,10 @@ local function onMenu(id: string, msg: string)
     elseif msg == "[BACK]" then
         if menu ~= "" then
             rlv_top_menu()
+        elseif table.find(SITTING_AVATARS, id) then
+            ll.MessageLinked(LINK_SET, 90005, "", id)
         else
-            back(id)
+            ll.MessageLinked(LINK_THIS, 90007, "", id)
         end
     elseif menu == "SUB_SELECT" then
         local index = table.find(SITTERS_SHORTNAMES, msg)
@@ -1608,7 +1559,8 @@ local function onMenu(id: string, msg: string)
                 info_dialog(CONTROLLER, "you can not capture yourself")
             else
                 if RLV_ON ~= 0 then
-                    controllerHasKeys = true
+                    -- FIX: locked when the capture is confirmed (upstream: at once)
+                    lockFor, lockBy = target, CONTROLLER
                 end
                 TimelockPaused = true
                 stopTimelock()
@@ -1661,9 +1613,9 @@ local function onMenu(id: string, msg: string)
     elseif msg == B_POSES or msg == "Menu..." then
         ll.MessageLinked(LINK_SET, 90004, "", id .. "|" .. SLAVE)
     elseif msg == "Un/Dress" then
-        xOpen(SLAVE, CONTROLLER, msg, true) -- upstream: 90208
+        xOpen(SLAVE, CONTROLLER, msg, true, true) -- upstream: 90208
     elseif msg == "Restrict" then
-        xOpen(SLAVE, CONTROLLER, msg, false) -- upstream: 90209
+        xOpen(SLAVE, CONTROLLER, msg, false, true) -- upstream: 90209
     elseif msg == B_LOCK or msg == "Take Keys" then
         controllerHasKeys = true
         rlv_top_menu()
@@ -1675,7 +1627,13 @@ local function onMenu(id: string, msg: string)
     elseif msg == "Timelock" then
         Timelock_menu()
     elseif msg == B_CAPTURE or msg == "Capture!" then
-        controllerHasKeys = true
+        -- FIX: the menu is locked when the capture is confirmed (status answer), not now:
+        -- upstream left it locked with nobody captured when the relay refused
+        if RLV_ON ~= 0 then
+            lockFor, lockBy = SLAVE, CONTROLLER
+        else
+            controllerHasKeys = true -- no relay, no confirmation (as upstream)
+        end
         TimelockPaused = true
         stopTimelock()
         PairWhoStartedCapture = CONTROLLER .. SLAVE
@@ -1701,7 +1659,12 @@ local function onListen(channel: number, _name: string, idk: uuid, msg: string)
     elseif channel == RELAY_GETCAPTURESTATUSchannel then
         local newSlave = tostring(ll.GetOwnerKey(idk))
         local newSlaveName = ll.Key2Name(K(newSlave))
-        if table.find(SITTING_AVATARS, newSlave) then
+        -- FIX: upstream took any answer on this channel, at any time, as a capture: a second
+        -- relay's answer, or the captive typing on the channel (said in clear in
+        -- @getstatus=<channel>), started a timelock the controller had stopped. Accept one
+        -- answer per capture sent to that avatar.
+        if pendingCaptures[newSlave] and table.find(SITTING_AVATARS, newSlave) then
+            pendingCaptures[newSlave] = nil
             if #CAPTIVES == 0 then
                 TimelockSecUntilRelease = defaultTimelock
             end
@@ -1715,6 +1678,11 @@ local function onListen(channel: number, _name: string, idk: uuid, msg: string)
             startTimelock()
             if PairWhoStartedCapture == CONTROLLER .. newSlave then
                 PairWhoStartedCapture = "NA"
+                -- FIX: a menu capture locks the menu now that it is confirmed
+                if lockFor == newSlave and lockBy == CONTROLLER then
+                    controllerHasKeys = true
+                    lockFor = ""
+                end
                 hovertext()
             else
                 if CONTROLLER == newSlave then
@@ -1754,14 +1722,23 @@ local function onListen(channel: number, _name: string, idk: uuid, msg: string)
         end
     elseif channel == menu_channel then
         onMenu(id, msg)
-    elseif channel == X.menuChannel then
+    elseif channel == xMenuChannel then
         xMenuListen(msg)
-    elseif channel == X.statusChannel then
+    elseif channel == xStatusChannel then
         xStatusListen(msg)
     end
 end
 
-local function startRunning()
+-- LSL "default" state: only one copy of this script is allowed
+if string.find(ll.GetScriptName(), " ", 1, true) then
+    local message = "\n" .. ll.GetScriptName() .. " ==Script Removed==\n\nUse only one copy of this script!"
+    ll.Dialog(ll.GetOwner(), message, {"OK"}, -3675)
+    ll.InstantMessage(ll.GetOwner(), message)
+    local o = owner()
+    if o ~= "b30c9262-9abf-4cd1-9476-adcf5723c029" and o ~= "f2e0ed5e-6592-4199-901d-a659c324ca94" then
+        ll.RemoveInventory(ll.GetScriptName())
+    end
+else
     local linkTask = task(onLinkMessage)
     LLEvents:on("link_message", function(sender: number, num: number, msg: string, id: string)
         if LINK_NUMS[num] then
@@ -1779,7 +1756,12 @@ local function startRunning()
     end))
 
     LLEvents:on("no_sensor", task(function()
-        no_sensor_results()
+        stopSearch() -- expecting_relay_results = FALSE (and drop the pending timeout)
+        local menu_items = {}
+        if CONTROLLER == owner() then
+            table.insert(menu_items, "[SECURITY]")
+        end
+        dialog("No avatars found in range!", menu_items)
     end))
 
     LLEvents:on("changed", task(function(change: number)
@@ -1793,45 +1775,74 @@ local function startRunning()
                 ll.ListenRemove(ASKROLEhandle)
                 ll.ListenRemove(GETCAPTURESTATUShandle)
                 ll.ListenRemove(CHECKhandle)
+                pendingCaptures = {}
+                lockFor = ""
                 playpose(WAITPOSE, "")
             else
-                -- FIX: remove before re-adding (the LSL leaked two listens per link change)
-                ll.ListenRemove(ASKROLEhandle)
-                ll.ListenRemove(CHECKhandle)
-                ASKROLEhandle = ll.Listen(ASKROLE_CHANNEL, "", NULL_KEY, "")
-                CHECKhandle = ll.Listen(RELAY_CHECK_CHANNEL, "", NULL_KEY, "")
+                openSeatedListens()
             end
             hovertext()
         end
         if bit32.band(change, CHANGED_INVENTORY) ~= 0 then
             if notecard_key ~= posCardSig() then
+                -- FIX: upstream reset at once and forgot the captives, who stayed restricted
+                -- with nobody able to release them (not even [STOP]): release them first
+                release_all()
                 ll.ResetScript()
             end
         end
     end))
 
-    LLEvents:on("on_rez", task(function(_start: number)
-        get_unique_channels()
-    end))
+    LLEvents:on("on_rez", task(get_unique_channels))
 
     -- state_entry
     -- FIX: start with the default roles (the LSL left this empty until the first stand-up)
     DESIGNATIONS_NOW = table.clone(SITTER_DESIGNATIONS_MASTER)
     hovertext()
     get_unique_channels()
+    -- FIX: the LSL opened the ask-role and relay-check listens only on a link change, so
+    -- after a reset with avatars seated (a notecard save) no relay was heard until someone
+    -- sat or stood ("No RLV relay found", role answers ignored)
+    if ll.GetAgentSize(ll.GetLinkKey(ll.GetNumberOfPrims())) ~= ZERO_VECTOR then
+        openSeatedListens()
+    end
     notecard_key = posCardSig()
     if ll.GetInventoryType(notecard_name) == INVENTORY_NOTECARD then
-        readNotecard(notecard_name, function(line: string, _n: number)
-            parseLine(line)
-        end, function(_total: number)
-            Out(0, "Loaded, Memory: " .. tostring(ll.GetFreeMemory()))
+        -- fast notecard reader (the dataserver for lines that are not cached)
+        local lineNo = 1
+        local query: uuid? = nil
+        local handler: any = nil
+        local function finish()
+            LLEvents:off("dataserver", handler) -- (set before the first line is read)
+            print(ll.GetScriptName() .. "[" .. version .. "]:Loaded, Memory: " .. tostring(ll.GetFreeMemory()))
+        end
+        local function pump()
+            while true do
+                local data = ll.GetNotecardLineSync(notecard_name, lineNo)
+                if data == NAK then
+                    query = ll.GetNotecardLine(notecard_name, lineNo)
+                    return
+                elseif data == EOF then
+                    finish()
+                    return
+                end
+                parseLine(data)
+                lineNo += 1
+            end
+        end
+        handler = LLEvents:on("dataserver", function(qid: uuid, data: string)
+            if qid ~= query then
+                return
+            end
+            query = nil
+            if data == EOF then
+                finish()
+                return
+            end
+            parseLine(data)
+            lineNo += 1
+            pump()
         end)
+        pump()
     end
-end
-
--- LSL "default" state: only one copy of this script is allowed
-if string.find(ll.GetScriptName(), " ", 1, true) then
-    remove_script("Use only one copy of this script!")
-else
-    startRunning()
 end

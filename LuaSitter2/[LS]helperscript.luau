@@ -22,7 +22,8 @@
 
   Changes from upstream: the object keeps its "[AV]helper" base name if it
   was named like that, otherwise it uses "[LS]helper". Product text says
-  LuaSitter.
+  LuaSitter. Vectors with text after a number are read as LSL's (vector) cast
+  reads them.
 ]]
 
 local VERSION = "3.0-lua1"
@@ -51,11 +52,27 @@ local function int(v: any): number
     return tonumber(string.match(s, "^%s*([-+]?%d+)")) or 0
 end
 
+-- Reads a vector as LSL's (vector) cast does (like sscanf "<%f,%f,%f"): each number as far
+-- as it goes, anything after the third ignored ("<0,0,0.6x>" is <0,0,0.6>, as AVsitter).
+-- tovector alone refused text after a number, a 4th number or text after the vector
+-- (LuaSitter 3.0-lua1 read them as ZERO_VECTOR).
 local function vec(s: any): vector
     if typeof(s) == "vector" then
         return s
     end
-    return tovector(tostring(s or "")) or ZERO_VECTOR
+    local str = tostring(s or "")
+    local v = tovector(str)
+    if v ~= nil then
+        return v
+    end
+    local x, y, z = string.match(str, "^%s*<([^,]*),([^,]*),(.*)")
+    -- x, y: the comma must follow the number; z: its leading number
+    z = z and (string.match(z, "^%s*[-+]?0[xX]%x+") or string.match(z, "^%s*[-+]?%d*%.?%d+[eE][-+]?%d+") or string.match(z, "^%s*[-+]?%d*%.?%d+"))
+    local nx, ny, nz = tonumber(x), tonumber(y), tonumber(z)
+    if nx == nil or ny == nil or nz == nil then
+        return ZERO_VECTOR
+    end
+    return vector(nx, ny, nz)
 end
 
 local function rot(s: any): quaternion
@@ -74,19 +91,6 @@ local function L(t: {any}, i: number): string
         return ""
     end
     return tostring(v)
-end
-
-local function startsWith(s: string, p: string): boolean
-    return string.sub(s, 1, #p) == p
-end
-
--- LSL (string)vector / (string)rotation format, as the LSL helper sent it
-local function lslVec(v: vector): string
-    return string.format("<%.5f, %.5f, %.5f>", v.x, v.y, v.z)
-end
-
-local function lslRot(r: quaternion): string
-    return string.format("<%.5f, %.5f, %.5f, %.5f>", r.x, r.y, r.z, r.s)
 end
 
 local timerFn: any = nil
@@ -116,7 +120,7 @@ local rez_time = 0
 
 -- Accept both helper names: a legacy "[AV]helper" object keeps its name
 local function base_object_name(): string
-    if startsWith(ll.GetObjectName(), "[AV]helper") then
+    if string.sub(ll.GetObjectName(), 1, 10) == "[AV]helper" then
         return "[AV]helper"
     end
     return "[LS]helper"
@@ -142,12 +146,6 @@ local function stop_all_anims()
     end
 end
 
-local function set_text()
-    local t = if ll.GetStartParameter() < -1000000000 then "PRIM" else "SITTER"
-    local text = t .. " " .. tostring(helper_index) .. "\n▽" .. string.rep("\n \n ", sitter_number % 5)
-    ll.SetText(text, color(helper_index), 1)
-end
-
 local function setup()
     alpha = tonumber(ll.GetPrimitiveParams({ PRIM_COLOR, 0 })[2]) or 1
     CURRENT_AV = ""
@@ -156,8 +154,9 @@ local function setup()
     for _ = 1, sitter_number do
         size -= vector(0.001, 0.001, 0)
     end
-    set_text()
-    ll.SetObjectName(base_object_name() .. " " .. tostring(helper_index))
+    local t = if ll.GetStartParameter() < -1000000000 then "PRIM" else "SITTER"
+    ll.SetText(t .. " " .. helper_index .. "\n▽" .. string.rep("\n \n ", sitter_number % 5), color(helper_index), 1)
+    ll.SetObjectName(base_object_name() .. " " .. helper_index)
     if original then
         ll.SetLinkPrimitiveParamsFast(LINK_THIS, {
             PRIM_TYPE, PRIM_TYPE_BOX, PRIM_HOLE_DEFAULT, vector(0, 1, 0), 0, ZERO_VECTOR, vector(1, 1, 0), ZERO_VECTOR,
@@ -170,7 +169,7 @@ local function setup()
     else
         ll.SetLinkPrimitiveParamsFast(LINK_THIS, { PRIM_COLOR, ALL_SIDES, color(helper_index), alpha, PRIM_SIZE, size })
     end
-    ll.RegionSay(comm_channel, "REG|" .. tostring(sitter_number))
+    ll.RegionSay(comm_channel, "REG|" .. sitter_number)
 end
 
 local function timer_tick()
@@ -178,7 +177,9 @@ local function timer_tick()
     if my_pos ~= pos or my_rot ~= r then
         my_pos = pos
         my_rot = r
-        ll.RegionSay(comm_channel, "MOVED|" .. tostring(sitter_number) .. "|" .. lslVec(my_pos) .. "|" .. lslRot(my_rot))
+        -- (LSL (string)vector | (string)rotation format, as the LSL helper sent them)
+        ll.RegionSay(comm_channel, "MOVED|" .. sitter_number .. "|"
+            .. string.format("<%.5f, %.5f, %.5f>|<%.5f, %.5f, %.5f, %.5f>", pos.x, pos.y, pos.z, r.x, r.y, r.z, r.s))
     elseif ll.GetTime() - rez_time > 86400 then -- auto-remove helper after 1 day
         ll.Die()
     end
@@ -293,7 +294,7 @@ end)
 
 LLEvents:on("touch_start", function(events: {DetectedEvent})
     if ll.GetStartParameter() ~= 0 then
-        ll.RegionSay(comm_channel, "MENU|" .. tostring(sitter_number) .. "|" .. tostring(events[1]:getKey()))
+        ll.RegionSay(comm_channel, "MENU|" .. sitter_number .. "|" .. tostring(events[1]:getKey()))
     end
 end)
 

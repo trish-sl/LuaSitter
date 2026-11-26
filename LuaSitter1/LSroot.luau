@@ -20,16 +20,10 @@
   always forwards, to LINK_SET, after a permission check).
 ]]
 
-local SITTER_SCRIPTS = { "LSsit", "AVsit" }
 local touch_start_time = 0
 
 local function hasSitterScript(): boolean
-    for _, n in SITTER_SCRIPTS do
-        if ll.GetInventoryType(n) == INVENTORY_SCRIPT then
-            return true
-        end
-    end
-    return false
+    return ll.GetInventoryType("LSsit") == INVENTORY_SCRIPT or ll.GetInventoryType("AVsit") == INVENTORY_SCRIPT
 end
 
 LLEvents:on("touch_start", function(_events: { DetectedEvent })

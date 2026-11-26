@@ -1,6 +1,6 @@
 # Options: lamps, sheets, music (`[LS]options`)
 
-`[LS]options` is an optional LuaSitter2 plugin. It changes how prims of the furniture look or sound when a pose plays, when a menu button is clicked, or when everyone has stood up: a bed lamp that switches on, sheets in another colour, music. No custom LSL is needed. Without the plugin nothing changes: furniture without it works exactly as before.
+`[LS]options` is an optional LuaSitter2 plugin. It changes how prims of the furniture look or sound when a pose plays, when a menu button is clicked, or when everyone has stood up: a bed lamp that switches on, sheets in another colour, music. No custom LSL is needed. Furniture without the plugin works as usual.
 
 ## Setting it up
 

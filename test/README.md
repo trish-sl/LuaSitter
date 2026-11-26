@@ -1,6 +1,6 @@
 # LuaSitter test suite
 
-Automated tests for LuaSitter1 and LuaSitter2. They run the real `.luau` scripts offline in [rezless](https://github.com/i-doll/rezless) (version 0.13.0), a Second Life script simulator that runs SLua in SLua's own VM, with [Vitest](https://vitest.dev).
+Automated tests for LuaSitter1 and LuaSitter2. They run the real `.luau` scripts offline in [rezless](https://github.com/i-doll/rezless) (version 0.14.1), a Second Life script simulator that runs SLua in SLua's own VM, with [Vitest](https://vitest.dev).
 
 **These tests do not replace testing in-world.** rezless simulates Second Life closely, but not exactly (see [Differences from Second Life](#differences-from-second-life)). Every change still needs to be tested in-world by a human before a pull request; see [CONTRIBUTING.md](../CONTRIBUTING.md).
 
@@ -10,7 +10,7 @@ You need [Node.js](https://nodejs.org) 22.12 or newer.
 
 ```sh
 node test/run-tests.mjs            # run every test (installs rezless and vitest on the first run)
-node test/run-tests.mjs paging     # only test files whose path contains "paging"
+node test/run-tests.mjs rlv        # only test files whose path contains "rlv" (luasitter2/rlv/)
 node test/run-tests.mjs --install  # reinstall the dependencies first
 node test/run-tests.mjs --coverage # also show which lines of the scripts the tests ran
 ```
@@ -23,87 +23,198 @@ On Windows, run it from any shell. The script works around a Vitest bug that bre
 
 ## What is tested
 
+The tests are grouped by subject: one file (or a folder of files) per script or feature.
+
+```
+test/
+  run-tests.mjs, vitest.config.ts, perf-baseline.json
+  helpers/furniture.ts       builds furniture in rezless (see How the tests work)
+  all-scripts/               every script: startup, no ll.Sleep, code size, work
+  luasitter2/
+    sit/                     [LS]sit: notecards, seating, resets, swap, poses, pose menu, dialogs, adjust, DUMP, link messages
+    adjuster/                [LS]adjuster and the helper object ([LS]helperscript)
+    plugins/                 [LS]plugins (props, sequences, favourites), [LS]object, [LS]menu
+    rlv/                     [LS]root-RLV
+    chains/                  [LS]chains, [LS]LockGuard, [LS]LockMeister
+    utilities/               LS-setup-checker, LS-notecard-tools, the updater and Migrate
+    compat/                  differential tests against the original AVsitter2 LSL scripts and LSL plugins
+    *.test.ts                [LS]select, [LS]root-security, [LS]root-control, [LS]commands, [LS]faces,
+                             [LS]camera, [LS]Xcite!, [LS]options; scenarios, robustness, timing, lifecycle
+  luasitter1/
+    sit/                     LSsit
+    plus/                    LSplus and LSprop
+    adjuster/                LSadjuster and LShelper-script
+    compat/                  differential tests against the original AVsitter1 LSL scripts
+    *.test.ts                LSselect, LSsittarget-add, LSroot / LSroot-security, lifecycle
+```
+
+A folder's `_helpers.ts` holds the helpers several of its test files share (furniture builders, notecards, relay helpers). It is not a test file.
+
+Tests marked `it.fails` describe a known bug or a difference from AVsitter: they assert what should happen and fail today; the comment above each one says why. A test whose title ends in "(regression: ...)" guards a bug that was fixed; "(FIX)" marks a fix of an AVsitter bug.
+
+### All scripts
+
 | File | What it checks |
-| --- | --- |
+| - | - |
 | `all-scripts/startup.test.ts` | Every LuaSitter1 and LuaSitter2 script starts, and survives a sitter sitting, touching and standing, without a run-time error. |
-| `all-scripts/no-sleep.test.ts` | No script calls `ll.Sleep`, and the timers that replaced it wait as long and keep the order of events: `LSsit` animation change, `LSplus` BUTTON prop, `[LS]faces-camera` and `[LS]menu` DUMP pacing, `[LS]sit` keyframed motion. |
-| `luasitter2/notecards.test.ts` | `AVpos` and `LSpos` notecards are read, `LSpos` wins when both exist, the `NAK` fallback to the dataserver reader works, and per-sitter `LSpos sitter N` cards replace that sitter's section, while duplicate copies named `LSpos 1` / `AVpos 1` are not read. |
-| `luasitter2/sitting.test.ts` | Sitting plays the pose, SYNC poses change both sitters, a sitter without a sit-target prim, [SWAP] and link message 90032 swap sitters, standing stops the animation, and the `[FACES]` button only appears with ANIM lines. |
-| `luasitter2/menus.test.ts` | The pose menu: TOMENU/MENU submenus and [BACK], hidden menus, paging of long pose lists, BUTTON lines (number, string, `<S>`, default 90200), TEXT, MTYPE 0-3, AMENU 0-2, SWAP 0-2, ETYPE 0-2, Unicode pose names, and link messages 90000, 90005, 90045, 90050, 90060, 90070. |
-| `luasitter2/plugins.test.ts` | `[LS]plugins`: props rezzed with `[LS]object` inside, replaced and removed with the pose or when the sitter stands, BUTTON props; sequences from `[LS]sequence_settings` or `[AV]sequence_settings` (PLAY and its 0.5 s pause, WAIT, SAY, LOOP, the control menu); favourites (add, remove, play). |
-| `luasitter2/faces-camera.test.ts` | `[LS]faces-camera`: expressions played in turn and looped, stopped on a pose change, held with `-`, switched off with [FACES]; copy 0 covering every sitter's faces; pose and DEFAULT cameras; camera copies per sitter. |
-| `luasitter2/security.test.ts` | `[LS]root-security`: default access, Sit and Menu access set to OWNER (new and already seated sitters), only the owner can change it. |
-| `luasitter2/rlv.test.ts` | `[LS]root-RLV`: ONSIT ASK (role question, WAITPOSE, DOMPOSE after 1 s then the control menu, a submissive moved to the S seat), events during a wait handled after it, ONSIT CAPTURE / NONE, RLV 0, capture confirmed by the relay, [STOP] (90015) with ONRELEASE, TIMELOCK release, time added in the Timelock menu, hover text, Browse #RLV buttons for long non-ASCII folder names, RLV settings in DUMP; the menus ("RLV ▸" / "◂ Poses", status and help text, Lock/Unlock menu, Timelock menu, old button names still accepted). |
-| `luasitter2/adjuster.test.ts` | `[LS]adjuster` with the `[LS]helper` object: helper mode, moving the helper and [SAVE], [NEW] > [POSE], [NEW] > [SYNC] and [DONE], the delete reminder, `/5 cleanup`. |
-| `luasitter2/chains-updater.test.ts` | `[LS]LockGuard` (link and unlink chains, avatars not taken for rings), `[LS]LockMeister` (LMV1 answer draws a chain, LMV2 request), the remote updater (sender and receiver in two objects, the Update choice of the sender's menu; the range: shouted 100 m by default, Prim size, 20 m, Region with UPDATE / CANCEL, kept after the reset; asking again for furniture that missed the first search, counted once; no name label; REMOVE / KEEP after an update, clearing the old name label but not other hover text). |
-| `luasitter2/setups.test.ts` | Reloading when `LSpos`/`AVpos` or the sequence notecard is edited, added or deleted; `[LS]root` with the sit scripts in a child prim; `[LS]menu` in an object without sit scripts; `[LS]select` seat choice and SELECT 0/1; personal position adjustment ([SAVE], [SAVE ALL], [DEFAULT]); `LS-notecard-tools` Generate and Shift. |
-| `luasitter2/paging.test.ts` | Menus that list sitters are paged beyond 11 sitters: the `[LS]select` seat menu, the `[LS]root-control` "Which avatar?" menu, and 13 real sitters end to end. |
-| `luasitter2/dump.test.ts` | DUMP names the notecard in use, writes every pose, position and expression, and round-trips (dump, load the dump, dump again: same text). |
-| `luasitter2/setup-checker.test.ts` | `LS-setup-checker`: NOTECARD (in ALL too), REPORT (pose notecard in use, both `LSpos` and `AVpos`, duplicate copies named like `LSpos 1`, MIXED setups, the inventory listing); PERMS; ANIMS (missing, unused, variable-speed and per-sitter anims, deleting unused anims, timeout); the chooser, timeouts and self-removal (kept in a Utilities box); NOTECARD and ALL without a pose notecard, ANIMS and NOTECARD through the dataserver (stray answers, blank lines, an animation reused in a V submenu, `MENU |`), REPORT details (AVsitter-only setup in several prims, double-space names, scripts not running, over-long lines, chat on other channels, an answer other than OK). |
-| `luasitter2/notecard-tools.test.ts` | `LS-notecard-tools`: Shift by rotation, by position and rotation, PROP lines, touching a child prim, choosing a per-sitter card, bad input, the root-prim check; MLP convert (SYNC/POSE, one SITTER section per animator); Generate without animations; Utilities box; menu timeout; Shift with exponents, positions that are not vectors and PROP lines with a group; offsets, touches and the menu ignored while a tool runs and during a dataserver read; Generate with `AVpos`. |
-| `luasitter2/commands.test.ts` | `[LS]commands`: no change without the plugin; menu, next/prev (wrapping), adjust, swap, help and unavailable commands; COMMANDS channel and 0; one listen per seated sitter; DUMP line; Keys in the adjust menu, key presses moving the pose (90018), Shift+Left/Right turning it, the 0.01 m / 1° key step, giving the keys back (again, 60 s, [BACK]); root-security menu access; RLV dominant seats only. |
-| `luasitter2/migrate.test.ts` | The updater's Migrate mode, with the original LSL receiver in the old furniture: the plan said first and nothing changed before APPLY, APPLY swapping the scripts (copies kept, LuaSitter scripts running, notecards, props and other scripts kept), a missing script in the sender, CANCEL, REMOVE deleting the receiver after APPLY, REMOVE naming the prims with an LSL receiver; the receiver only deleting AVsitter scripts and only starting LuaSitter ones, deleting nothing when a new script is missing. |
-| `luasitter2/object.test.ts` | `[LS]object`: PROP1 attached to the sitter (permission fallback without an experience), detached on a pose change, derezzed when refused or after 120 s, PROP2 attached on touch, the "rezzer gone" watchdog. |
-| `luasitter2/select.test.ts` | `[LS]select`: seat names (SITTER name, the only pose cut to 23 characters, "Sitter N", a duplicate name, per-sitter `LSpos sitter N` cards), TEXT and ◆ lines, `AVpos` and the `NAK` fallback; SELECT 0 with SYNC poses (90055), SELECT 2, freed seats, [ADJUST] (90101), the blank button, answers from unseated avatars and other prims ignored; reloading on a notecard edit only; the listen closed when the last sitter stands; your own seat (90005), [HELPER] (90101), unknown answers ignored, hex sitter numbers, SELECT / TEXT in a per-sitter card ignored, dataserver answers to other queries ignored, the paged menu after standing and sitting again. |
-| `luasitter2/security-more.test.ts` | `[LS]root-security`: Sit and Menu access GROUP (the owner not in the group is unseated too, as in AVsitter), [BACK], an unknown answer, the menu listen closed after 10 minutes / an unknown answer / 90033, [SECURITY] from a non-owner; touches with nobody seated, handed to `[LS]root-control` (90007) or `[LS]root-RLV` (90012), relayed touches (90006), `[LS]commands` checks (90013 / 90016), 90201 / 90202; [BACK] only when opened for a sitter, its channel read as LSL reads numbers (hex too), other 90100 buttons left to other scripts, a relayed touch without a number, an unknown Menu answer keeping access. |
-| `luasitter2/sit-more.test.ts` | `[LS]sit`: animation sequences in a POSE line, Softer / Harder speed variants, `LShipfix` / `AVhipfix`, 90075 / 90076; BRAND, ADJUST buttons, [TEXTURE] (90203), 90005 with a submenu name, 90033, a name from `LSpos sitter N`; Position / Rotation and step buttons of the personal adjust menu; POSE M / F first poses and seats chosen by gender (SET -1); SET 0 prim descriptions, 90298 sit target labels, 90011, the too-few-prims warning and WARN 0; DFLT; KFM 1 and 2. |
-| `luasitter2/commands-more.test.ts` | `[LS]commands`: the "keys" command on and off, a held key repeating after 0.3 s, keys from another avatar ignored, keys given back when the sitter stands; "swap" with `[LS]select`, with one seat, with ONSIT ASK; COMMANDS from `AVpos`, ◆ lines, no number, the `NAK` fallback, reloading on a notecard edit; 90016 for an unseated avatar ignored. |
-| `luasitter2/chains.test.ts` | `[LS]chains`: no notecard (one hint); LockGuard links/unlinks with STYLE or default parameters, exact ring names before partial ones, avatars not taken for rings; CHAIN lookup order (pose|sitter, pose|*, *|sitter, *|*) and `none`; several sitters, a new avatar in a seat, seat changes, swaps (90030/90032), messages from other prims ignored, everything cleared when nobody sits; on/off/toggle (90240/90241/90242, TOGGLE numbers, from any prim, per sitter or for all, On chains the current pose at once, off kept across seat changes and reset on stand); LockMeister LMV1/LMV2 with the STYLE particle settings, wrong answers, shared ring prims, the 10 s listen; the protocol per CHAIN line; PROPS with `[LS]LockGuard-object` (own prop first, DEREZ, 30 s give-up); comments, the example notecard, the problem report with line numbers, the NAK reader, and reloading; notecard edits during a dataserver read (older loads stop, stray answers ignored), a prop rezzed again keeping its listen, other 90500 events, repeated ring names in ATTACHPOINTS, an incomplete LockMeister color, a one-prim object whose ring is the prim itself. |
-| `luasitter2/options.test.ts` | `[LS]options`: light, glow, fullbright, texture (repeats, offsets and rotation kept), color (0-1, 0-255, `<r,g,b>`; alpha kept), alpha (colour kept), sounds (loop, volume, once, stop, by UUID, names with spaces and numbers) on faces and several prims with the same name, `*` and `root`; OPTION lines adding up; 90250 from LSpos BUTTON lines; BUTTON numbers with and without a message; TOGGLE; POSE lines (`*`, per sitter, most specific wins, a loop not restarted for SYNC); EMPTY; Unicode names and 23-character pose names; problems with line numbers (at most 20); no notecard; the `NAK` fallback; reloading on a notecard edit, and after a problem on any inventory change; prim names with a colon; notecard problems (missing parts, name clashes, bad numbers), fullbright spellings, POSE sitter `*` / `01`, repeated POSE / BUTTON lines, an empty TOGGLE, 90045 without sitter or pose, textures on every face, a 3-number light colour, a one-prim object (`root`, object name), stray dataserver answers. |
-| `luasitter2/errors.test.ts` | Notecard check, `LS-setup-checker` NOTECARD: missing animations and built-ins, position lines without a pose / cut names / bad vectors / no "}", settings that are not numbers, names clashing after the 23-character cut, unused SITTER sections, lines without their plugin, `LSpos sitter N` cards, `AVpos`, unknown and lower-case commands, lone commands, missing prop objects, SYNC missing in a section, main-card-only lines in per-sitter cards, all problems listed; no problem for well-formed cards and DUMP lines; `[LS]sit` says nothing about notecard problems; positions with trailing text or a 4th number read as AVsitter; no run-time error on malformed lines of every command or on malformed link messages 90000-90500. |
-| `luasitter2/updater-more.test.ts` | `LS-update-sender`: Cancel, menus timing out after 2 minutes (main, Range, Region UPDATE / CANCEL, REMOVE / KEEP), touches ignored while busy, Range 10 m, furniture already up to date, `[BOX]` targets (scripts not running), props resent with a new receiver; Migrate with nothing around, without AVsitter scripts, without the LuaSitter receiver in the sender, APPLY timing out, a `[BOX]` object, scripts that did not arrive, a prim not answering. `LS-update-receiver`: removing itself (PIN, name label) when rezzed with a start parameter or sold, other owners ignored, long script lists split, objects dropped with start parameter -1. |
-| `luasitter2/rlv-more.test.ts` | `[LS]root-RLV`: settings (the `NAK` fallback, ◆ lines, BRAND, HTEXT 0 / 3, RLV 0, `AVpos`, reloading, a second copy removing itself, DUMP for other sitters); the menu of one avatar (the relay check, Capture, the D-seat and "no relay" texts, [BACK], Lock / Unlock, Release, [STOP], "Which submissive?" and its paging past 12); capture by menu (the relay search, [SECURITY], capturing yourself, no relay / nobody found, ONTOUCH CAPTURE / NONE); timelock Stop / Start / Hide / Show, ±time; Restrict (toggling, 90209) and Un/Dress (Undress, Detach and its paging, Fast Strip, Browse #RLV folders, [➕] / [➖], 90208); touches (90012) by captives, submissives (SUBCONTROL) and non-sitters; 90015 / 90100 [STOP] / 90201 / 90030 / 90032; relay pings and RECAPTURE; ONSIT ASKONLY / CAPIFSUB, no free seat; the PR #149 pose restore and its 3 tries. |
-| `luasitter2/lockguard.test.ts` | `[LS]LockGuard`: missing ring prims, unlinking only the cuffs a new pose drops, a sitter moving to another SITTER or replaced, other sitters and other prims ignored; with changed settings: POSES `*` and SITTER -1, USES_PROPS with a ring prop rezzed by `[LS]plugins`. `[LS]LockGuard-object`: answering INFORM once, no rings, not listening when rezzed by hand, sitting avatars named "ring" skipped; a one-prim furniture that is its own ring; `[LS]LockGuard-object` naming the ring prims of a prop of several prims (any case). |
-| `luasitter2/lockmeister.test.ts` | `[LS]LockMeister`: LMV2 ReplyPoint moving the chain, the listen closed when every cuff answered LMV2 or 10 s after the last answer, wrong or repeated answers, other avatars' cuffs, other sitters, poses without chains and other prims ignored; chains cleared on stand, a new pose, and swaps (90030 / 90032). |
-| `luasitter2/xcite.test.ts` | `[LS]Xcite!`: `[LS]Xcite_settings` / `[AV]Xcite_settings`, a missing notecard, `end`, the `NAK` fallback, reloading; arousal (20001) with `/0` `/1` names, tilt (20020) / restore (20014), `pose|*`, `*|<sitter>` and `*|*` fallbacks in that order (`*|1` was ignored upstream), the TIMER re-send (stopped when nobody sits, TIMER 0), DEBUG output, unknown avatars and other prims ignored. |
-| `luasitter2/root-control.test.ts` | `[LS]root-control`: one sitter (90005, or 90100 with `[LS]root-RLV`), "Which avatar?", nobody sitting (90211 with RLV), "Take control" and [CANCEL], the controller forgotten when everyone stands or on rez, the 120 s listen timeout, "Capture new…" / "Capture...", the blank and page buttons of a paged menu. |
-| `luasitter2/menu.test.ts` | `[LS]menu`: BUTTON message and key, [BACK], paging with wrap-around, names cut to 23 characters, Unicode, ◆ lines, "already using the menu", 90004 / 90005, LMSOURCE, MTYPE 3, `AVpos` and the `NAK` fallback, reloading, an extra copy or a sit script removing it, the 120 s listen timeout; [SECURITY] (OWNER ONLY, GROUP ONLY, non-owners refused); the [OWNER] options: [NEW] (prop chooser with paging and shortened names, naming, 90173, no-copy props refused, no props), [SAVE] (90101), [CLEAR], [RESET], [DUMP]; 9 long prop names shortened to fit the 512-byte `llDialog` limit (a bug also in AVsitter). |
-| `luasitter2/helper.test.ts` | `[LS]helperscript`: SITTER / PRIM labels, going to the pose, touch opening the adjust menu, reporting moves only when moved, `/5 <avatar key>` (near, too far, not found, from others), SWAP, DONE / DONEA, other owners ignored, sitting on it refused, the `[AV]helper` name; the old helper method (HELPER 1: sit on click, ANIMA / GETUP, DONEA with someone on it); rezzed by hand (start parameter 0); an original helper's colour, box shape and per-sitter size, the "Anyone Can Move" warning, hex sitter numbers, `llSetRegionPos` when the position is not reached, the one-day self-delete, DONEA with nobody on it or without animation permission. |
-| `luasitter2/adjuster-more.test.ts` | `[LS]adjuster`: DUMP of every header setting (round trip), HELPER / KFM / ONSIT, SEQUENCE and BUTTON lines, a DUMP asked by someone else; [NEW] > [SUBMENU] (cleaned name, empty name), [BACK], [PROP] (needs `[LS]plugins`, 90171, no-copy refused), [FACE] (needs `[LS]faces-camera`, paging, 90172), paged animations, no animations, [SYNC] with [DONE]; [CAMERA] [SAVE] (90011 or 90174) and [CLEAR]; ending helper mode ([HELPER], [ADJUST], standing up, an inventory change), the helper following a pose, `/5 helper` and `/5 targets`, the old-method swap (90030), an extra copy, the start notice for the creator and for a customer (who may keep and use it), 9 long Unicode animation names shortened to fit the 512-byte dialog limit. |
-| `luasitter2/faces-camera-more.test.ts` | `[LS]faces-camera`: built-in expressions by number (stopped on a pose change), negative durations, `none`, ANIM aliases, 90172, [FACES] for others and ON / OFF, on rez, standing; camera BUTTONs 90230 / 90231 and RESET, no camera, 90174, another sitter standing; DUMP (also for sitter 1 by copy 0); `LSpos sitter 1`, reloading, `AVpos` with the `NAK` fallback; [SWAP], copy 1 removed or added, a per-sitter card edited, copy 1 reloading. |
-| `luasitter2/plugins-more.test.ts` | `[LS]plugins`: props (missing object, COPY / COPY-TRANSFER checks, WARN 2 / 3, PROP3 and `remprop_`, a BUTTON without a prop, 90220, DUMP, swap, the last sitter leaving, a new channel on rez, 90171), with `[LS]menu` (props by BUTTON, 90173); sequences (WHISPER, SOUND and preloading, 90205, DEBUG, ◀◀ / ▮▮ / ▶ / [BACK], no WAIT, WAIT 0, LOOP last or in the middle, standing, swap, the notecard removed); favourites (duplicates, missing, none, paging, [BACK], per seat, not seated, memory full); the `NAK` fallback and reloading. |
-| `luasitter2/object-more.test.ts` | `[LS]object`: the NAG hint when the land does not allow the experience, ATTACHTO an absent avatar, a worn prop detached by REM_WORN or LOCAT, the watchdog of a worn prop, [SAVE] (PROPSEARCH / SAVEPROP, the saved position dumped), unseating avatars on a removed prop, a prop rezzed again; attaching a PROP2 through the Experience (accepted now or before), no NAG when the details allow it or for another wearer, ATTACHTO to a PROP2 or another prop ignored, others' LOCAT / REM_WORN / REM_WORLD / REM_INDEX ignored, a worn prop not restarting on rez; outside LuaSitter: rezzed by hand, a foreign start parameter, the script in a child prim, sittable props keeping their click action, an attached rezzer (no watchdog), a rezzer key that cannot be read. |
-| `luasitter1/luasitter1.test.ts` | LuaSitter1: notecard names, the `NAK` fallback, sitting, choosing a pose, standing, and the paged `LSselect` seat menu. |
-| `luasitter1/tools.test.ts` | LuaSitter1: `LSadjuster` with `LShelper` (helper mode, moving a pose, [SAVE], DUMP), `LSsittarget-add`, `LSroot-security` (a refused avatar unseated once, not when already gone). |
-| `luasitter1/more.test.ts` | LuaSitter1: two sitters (SYNC, [SWAP], a swap during an animation change, ETYPE 1), submenus, BUTTON lines, MTYPE 2, `LSplus` props (with `LSprop` inside) and expressions, `LSroot`. |
-| `luasitter1/adjuster.test.ts` | LuaSitter1 `LSadjuster`: the [NEW] menu (POSE, SYNC and its two-script check, SUBMENU, paged animation list, no animations, names cleaned and cut, empty name, owner only, same prim as `LSsit`); helper mode (helpers per sitter in the pose, sitting on and touching a helper, standing up, claiming another helper, leaving a SYNC, swap, [SAVE] of a SYNC and with an avatar on the helper, helpers removed by a notecard edit or a new sitter, no helper object, `AVpos` / `AVhelper`); one adjuster per linkset, `/5 cleanup`, reset on rez. |
-| `luasitter1/helper.test.ts` | LuaSitter1 `LShelper-script`: name, colour, size and hover text per sitter, POS, DONE / DONEA (an avatar on it stood up first), SWAP, chat from other owners ignored, the sit animation stopped, the 7-day self-delete; rezzed by hand (instructions, unseating, ball size, the "Anyone Can Move" warning). |
-| `luasitter1/plus.test.ts` | LuaSitter1 `LSplus` and `LSprop`: the [EXTRA] menu (camera, props saved with [SAVE], sounds with volume and loop, items, faces with paging, [CLEAR], [BACK], owner only, after a re-rez), DUMP of the EXTRAS; PROP / SOUND / ITEM / ANIM / CAMERA lines (sounds played and stopped, items per animation, numbered and held expressions, 1125, the camera of both sitters, SYNC props, BUTTON props), the `NAK` fallback, `AVpos`, notecard edits, inert copies; `LSprop` on its own. |
-| `luasitter1/sit.test.ts` | LuaSitter1 `LSsit`: personal adjust (moving and turning, the step size, [SAVE] per pose and avatar, [DEFAULT]), [SWAP] from a POSE, paged pose menu, MTYPE 2 with LOOP, MTYPE 3, the hip fix animation, long pose names, notecard errors, DUMP of MTYPE / ETYPE / SELECT / LOOP / BUTTON. |
-| `luasitter1/select.test.ts` | LuaSitter1 `LSselect` with real `LSsit` scripts: [SELECT], the seat menu (seat names, taken seats, free seats, SELECT 1, own seat, [ADJUST]), one-pose seats, a seat freed on standing, `AVpos`, everyone unseated when the notecard changes. |
-| `luasitter1/coverage-more.test.ts` | LuaSitter1: `LSroot-security` (the [SECURITY] cycle, GROUP ONLY, refused touches), `LSsittarget-add` (two extra prims, the root prim, ignored 90180), `LShelper-script` (hover text of a seated or multi-prim helper, POS past 10 m, LSL casts, touches), `LSselect` (the `NAK` fallback, ◆ lines, clashing or out-of-range seat names, no notecard, 90075, blank page button, inventory and link changes), `LSsit` (pose changes within 0.5 s, two LOOP marks, a full last page, the 0.35 m sit target nudge, [SWAP] in a SYNC and past taken seats, 89999, 90170 before a submenu, the 10-adjustment limit, [BACK] to the seat menu). |
+| `all-scripts/no-sleep.test.ts` | No script calls `ll.Sleep`, and the timers that replaced it wait as long and keep the order of events: `LSsit` animation change, `LSplus` BUTTON prop, `[LS]faces`, `[LS]camera` and `[LS]menu` DUMP pacing, `[LS]sit` keyframed motion. |
+| `all-scripts/sizes.test.ts` | Code memory of every script (what SLua charges for the compiled code), compared with `test/perf-baseline.json`; fails when a script grows by more than 1 % (or 64 bytes). |
+| `all-scripts/work.test.ts` | Work of the main scripts (statements run, counted by rezless) in a fixed two-sitter scenario for LuaSitter2 and LuaSitter1, compared with `test/perf-baseline.json`; fails when a script does more than 2 % more work. |
+
+### LuaSitter2: `[LS]sit`
+
+| File | What it checks |
+| - | - |
+| `luasitter2/sit/notecards.test.ts` | Pose notecards: `AVpos` and `LSpos` (`LSpos` wins), the `NAK` fallback to the dataserver reader, per-sitter `LSpos sitter N` cards (copies named `LSpos 1` / `AVpos 1` not read), reloading when a notecard is edited, added or deleted, notecards too big for the memory (250 to 1600 poses: load fully or stop with the message), vectors read as LSL reads them. |
+| `luasitter2/sit/seating.test.ts` | Sitting and standing: poses played on sit, SYNC, seats chosen by gender (POSE M / F, SET -1), sit targets, SET 0 prim descriptions, 90298 labels, WARN, the sit scripts in a child prim, several avatars sitting or standing at once (same frame, frames apart), seats given out before their 90070, permission answers, a sit script copy added at run time. |
+| `luasitter2/sit/resets.test.ts` | Avatars kept in their seats when sit scripts reset (one or all, after a notecard save; after a stand and re-sit, a swap, SET 0), and the seat records in linkset data. |
+| `luasitter2/sit/swap.test.ts` | [SWAP] and 90030 / 90032: seats exchanged, old animations stopped (also within the delayed stop of a pose change or a sequence step), the same animation in both seats, overlays across a swap, swaps racing stands and the 90070. |
+| `luasitter2/sit/poses.test.ts` | Animation sequences in a POSE line, Softer / Harder speed variants, `LShipfix` / `AVhipfix`, overlays (90001 / 90002), 90075 / 90076, DFLT, KFM 1 and 2, poses with an empty name. |
+| `luasitter2/sit/menu.test.ts` | The pose menu: TOMENU / MENU submenus and [BACK], hidden menus, long pose menus, BUTTON lines (number, string, `<S>`, `<C>`, `+`, default 90200, duplicate names), TEXT, MTYPE 0-3, AMENU 0-2, SWAP 0-2, ETYPE 0-2, BRAND, ADJUST buttons, [TEXTURE] (90203), 90005 with a submenu name, 90033, the `[FACES]` button, Unicode pose names. |
+| `luasitter2/sit/menu-dialogs.test.ts` | `llDialog` limits: labels over 24 bytes shortened (uniquely for pose, ADJUST and TOMENU labels, per dialog and channel, the previous dialog's labels), paging boundaries (9 to 28 items), stale and foreign dialog answers, listens that do not pile up over many cycles. |
+| `luasitter2/sit/adjust.test.ts` | Personal position adjustment: Position / Rotation and step buttons, arrow keys (90018), [SAVE], [SAVE ALL], [DEFAULT], the cap on saved poses. |
+| `luasitter2/sit/dump.test.ts` | DUMP names the notecard in use, writes every pose, position, expression and camera, round-trips (dump, load the dump, dump again: same text); 90055 / 90056 / DUMP vectors with 6 decimals and `0` for a pose without position. |
+| `luasitter2/sit/link-messages.test.ts` | Link messages 90000, 90005, 90045, 90050, 90060, 90070 as plugins see them, and messages `[LS]sit` must not act on (unhandled numbers, 90020 with a field, 90065 from another prim). |
+
+### LuaSitter2: other core scripts
+
+| File | What it checks |
+| - | - |
+| `luasitter2/select.test.ts` | `[LS]select`: seat names (SITTER name, the only pose cut to 23 characters, "Sitter N", duplicates, per-sitter cards, long names), TEXT and ◆ lines, `AVpos` and the `NAK` fallback; SELECT 0 / 1 / 2, freed seats, [ADJUST], [HELPER], your own seat, unknown answers, hex sitter numbers; reloading; the seat menu paged past 11 sitters (13 real sitters end to end); sitters learnt from 90045 after a notecard save. |
+| `luasitter2/root-security.test.ts` | `[LS]root-security`: Sit and Menu access ALL / OWNER / GROUP (new and seated sitters, the owner not in the group), only the owner can change it, the security menu ([BACK], timeouts, unknown answers), touches handed to `[LS]root-control` (90007) or `[LS]root-RLV` (90012), relayed touches (90006), `[LS]commands` checks, 90201 / 90202, changes while avatars sit. |
+| `luasitter2/root-control.test.ts` | `[LS]root-control`: one sitter, "Which avatar?" (paged, names that start alike), nobody sitting, "Take control" and [CANCEL], with `[LS]root-RLV` ("Capture new…"), the controller forgotten, the 120 s listen timeout. |
+| `luasitter2/commands.test.ts` | `[LS]commands`: chat commands (menu, next / prev, adjust, swap, keys, help), the COMMANDS channel, one listen per seated sitter, arrow keys moving the pose (90018), held keys, keys given back, root-security and RLV rules, settings from `AVpos`, ◆ lines and the `NAK` fallback. |
+| `luasitter2/faces.test.ts` | `[LS]faces` (one script for every sitter): expressions in turn and looped, built-in expressions by number, negative durations, `-`, `none`, ANIM aliases, the exact 90001 / 90002 streams, 90172, [FACES], DUMP, `LSpos sitter N` cards, `AVpos` with the `NAK` fallback, a notecard too big for `[LS]faces` or `[LS]camera`. |
+| `luasitter2/faces-seats.test.ts` | `[LS]faces` and the seats: swaps (90030 / 90032), sitter numbers without a sit script, sitters learnt from 90045 (also a late one after a swap), `[AV]sitA N` copies, a `[LS]camera` copy per sitter, sit scripts reset. |
+| `luasitter2/camera.test.ts` | `[LS]camera` (one copy per sitter): pose and DEFAULT cameras, copy N for sitter N, camera BUTTONs 90230 / 90231 and RESET, 90174, DUMP, `LSpos sitter 1`, reloading, `AVpos` with the `NAK` fallback. |
+| `luasitter2/xcite.test.ts` | `[LS]Xcite!`: `[LS]Xcite_settings` / `[AV]Xcite_settings`, `end`, the `NAK` fallback, reloading; arousal (20001) with `/0` `/1` `/10` names, tilt (20020) / restore (20014), the `pose\|*`, `*\|<sitter>`, `*\|*` fallbacks, the TIMER re-send, DEBUG, sitters who stood up. |
+| `luasitter2/options.test.ts` | `[LS]options`: light, glow, fullbright, texture, color, alpha and sounds per prim and face; OPTION, BUTTON (90250), TOGGLE, POSE and EMPTY lines; Unicode names; notecard problems with line numbers; reloading; swaps. |
+
+### LuaSitter2: `[LS]adjuster`
+
+| File | What it checks |
+| - | - |
+| `luasitter2/adjuster/adjuster.test.ts` | `[LS]adjuster` with the `[LS]helper` object: helper mode, [SAVE], [NEW] ([POSE], [SYNC] with [DONE], [SUBMENU], [PROP], [FACE], paged animations), ending helper mode, `/5 cleanup`, `/5 helper`, `/5 targets`, 90057, an extra copy, the start notice, sold in place. |
+| `luasitter2/adjuster/dump-camera.test.ts` | `[LS]adjuster` DUMP (every header setting, round trip, a DUMP while a DUMP runs) and [CAMERA] ([SAVE] to `[LS]camera N`, [CLEAR], no camera script). |
+| `luasitter2/adjuster/helper.test.ts` | `[LS]helperscript`: SITTER / PRIM labels, going to the pose, reporting moves, `/5 <avatar key>`, SWAP, DONE / DONEA, other owners ignored, the old helper method (HELPER 1), rezzed by hand, an original helper's shape and colour, hex sitter numbers, the one-day self-delete. |
+
+### LuaSitter2: plugins
+
+| File | What it checks |
+| - | - |
+| `luasitter2/plugins/props.test.ts` | `[LS]plugins` props: rezzed with `[LS]object` inside, replaced and removed with the pose or when the sitter stands, BUTTON props, missing objects, COPY / TRANSFER checks, WARN, PROP3 and `remprop_`, 90220, DUMP, swaps, groups, props with `[LS]menu`, PROP vectors with text. |
+| `luasitter2/plugins/props-rezzing.test.ts` | Props rezzing late (after a pose change or a stand) or twice, prop channels across resets and from other owners, sitter numbers out of range, late 90045 after a swap. |
+| `luasitter2/plugins/object.test.ts` | `[LS]object`: attaching PROP1 / PROP2 (experience or permission), detaching, derezzing, the "rezzer gone" watchdog, the NAG hint, [SAVE] (PROPSEARCH / SAVEPROP), REM_* only from its rezzer, messages not meant for it, props rezzed outside LuaSitter. |
+| `luasitter2/plugins/sequences.test.ts` | Sequences: `[LS]sequence_settings` or `[AV]sequence_settings`, PLAY and its 0.5 s pause, WAIT, SAY, WHISPER, SOUND, LOOP, the control menu (◀◀ / ▮▮ / ▶ / [BACK]), DEBUG, standing and swaps while a sequence runs. |
+| `luasitter2/plugins/favourites.test.ts` | Favourites: add, remove, play, duplicates, missing, paging, [BACK], per seat. |
+| `luasitter2/plugins/plugins.test.ts` | `[LS]plugins` as a whole: the `NAK` fallback, ◆ lines, reloading, an `[AV]sitA` mixed setup, menu mode, 100 props, several sequences, favourites limits. |
+| `luasitter2/plugins/menu.test.ts` | `[LS]menu` (a menu prim without sit scripts): BUTTON message and key, [BACK], paging with wrap-around, labels cut to fit (as AVsitter shows them), Unicode, ◆ lines, "already using the menu", 90004 / 90005, LMSOURCE, MTYPE 3, reloading, an extra copy, [SECURITY], listens. |
+| `luasitter2/plugins/menu-owner.test.ts` | `[LS]menu` [OWNER] options: [NEW] (prop chooser with paging and shortened names, naming, 90173, no-copy props refused), [SAVE] (90101), [CLEAR], [RESET], [DUMP], long prop names within the 512-byte `llDialog` limit. |
+
+### LuaSitter2: `[LS]root-RLV`
+
+The RLV tests check the relay commands the furniture says and answer them as a relay would (`relayAnswers`, `relayConfirms` in `luasitter2/rlv/_helpers.ts`); the tests "with real relays" use a minimal relay worn by an avatar with rezless's RLV viewer.
+
+| File | What it checks |
+| - | - |
+| `luasitter2/rlv/roles.test.ts` | Roles: ONSIT ASK (role question, WAITPOSE, DOMPOSE, the S seat), ASKONLY / CAPIFSUB, SUBCONTROL, `AVpos` settings, RLV 0, one seat, a new captive in a freed seat, 90211, new relay channels on rez. |
+| `luasitter2/rlv/capture.test.ts` | Captures: ONSIT CAPTURE / NONE, the capture confirmed by the relay, release and ONRELEASE, capture by menu (the relay search, [SECURITY], capturing yourself, nobody found), relay pings and RECAPTURE, real relays (two captives, refusing relays, foreign dialog answers, 40 capture cycles). |
+| `luasitter2/rlv/menus.test.ts` | Menus: "RLV ▸" / "◂ Poses", status and help text, the menu of one avatar, Lock / Unlock, [STOP] (90100) while locked, "Which submissive?" and its paging past 12, old button names. |
+| `luasitter2/rlv/restrict-undress.test.ts` | Restrict (90209) and Un/Dress (90208: Undress, Detach and its paging, Fast Strip, Browse #RLV with long non-ASCII folder names), stale menus after a release, menus for avatars who are not captives. |
+| `luasitter2/rlv/timelock.test.ts` | Timelock: hover text, Stop / Start / Hide / Show, ± time, expiry, captives away or relogging, a stopped timelock after a menu capture, releasing a captive who left the region. |
+| `luasitter2/rlv/notecard.test.ts` | Settings lines (◆, BRAND, HTEXT, a second copy, the `NAK` fallback), RLV settings in DUMP, notecard saves while avatars sit or are captured (relay still heard, role answers, no leftover listens, captives released). |
+| `luasitter2/rlv/messages.test.ts` | Touches (90012) by captives, submissives and others; 90015 / 90100 [STOP] / 90201 / 90030 / 90032; the PR #149 pose restore and its 3 tries. |
+
+### LuaSitter2: chains
+
+| File | What it checks |
+| - | - |
+| `luasitter2/chains/chains.test.ts` | `[LS]chains`: no notecard, LockGuard links with STYLE or defaults, ring names, CHAIN lookup order and `none`, several sitters, seat changes, swaps, on / off / toggle (90240-90242), the notecard (comments, problem report, NAK reader, reloading, edits during a read), edge cases. |
+| `luasitter2/chains/chains-lockmeister-props.test.ts` | `[LS]chains` with LockMeister (LMV1 / LMV2, STYLE particles, wrong answers, the 10 s listen) and with rings in props (PROPS with `[LS]LockGuard-object`, a prop rezzed again, the prop with the ring going away). |
+| `luasitter2/chains/lockguard.test.ts` | `[LS]LockGuard` (link and unlink, missing rings, sitter changes, POSES / SITTER / USES_PROPS settings) and `[LS]LockGuard-object`. |
+| `luasitter2/chains/lockmeister.test.ts` | `[LS]LockMeister`: LMV1 answers drawing chains, LMV2 ReplyPoint, the listen closed, answers it ignores, chains cleared on stand, a new pose and swaps. |
+
+### LuaSitter2: utilities
+
+| File | What it checks |
+| - | - |
+| `luasitter2/utilities/setup-checker.test.ts` | `LS-setup-checker`: REPORT (pose notecard in use, `LSpos` and `AVpos`, duplicate copies, MIXED setups), PERMS, ANIMS, the chooser, timeouts and self-removal, large and odd inventories, faces / camera names. |
+| `luasitter2/utilities/notecard-check.test.ts` | `LS-setup-checker` NOTECARD: each problem in a pose notecard with its line number, well-formed notecards and DUMP lines, big sections; `[LS]sit` itself says nothing about notecard problems. |
+| `luasitter2/utilities/notecard-tools.test.ts` | `LS-notecard-tools`: Shift, Generate, MLP convert, the menu and its timeout, bad input, answers out of turn, the same results as the original AVsitter2 utilities. |
+| `luasitter2/utilities/updater.test.ts` | The remote updater (sender and receiver in two objects): the Update choice, the range (100 m, Prim size, 20 m, 10 m, Region), asking again, REMOVE / KEEP, Cancel and menu timeouts, touches while busy, furniture up to date, `[BOX]` targets, props resent. |
+| `luasitter2/utilities/update-receiver.test.ts` | `LS-update-receiver`: removing itself (rezzed with a start parameter, sold), other owners, admin owners, long script lists, start parameter -1, RECEIVER_REMOVE / MIGRATE_START, two receivers near each other. |
+| `luasitter2/utilities/updater-many-items.test.ts` | Updates with many items: searches and answers split under 1024 bytes and merged, props repeated in every part (the exact boundary), with `LS-update-sender` and with the original LSL sender and receiver. |
+| `luasitter2/utilities/migrate.test.ts` | Migrate, with the original LSL receiver in the old furniture: the plan, APPLY, CANCEL, REMOVE, missing scripts, `[BOX]` objects (MIGRATE_EXPECT), every AVsitter2 / AVsitter1 script mapped, mixed and no-mod prims, a second run, while seated, and everything that stops it early. |
+
+### LuaSitter2: compatibility, scenarios and cross-cutting tests
+
+| File | What it checks |
+| - | - |
+| `luasitter2/compat/diff-avsitter2.test.ts` | Differential: the original AVsitter2 LSL scripts and LuaSitter2 run side by side on the same notecards and actions; animations, positions, sit targets, dialogs, link messages, chat, DUMP and props must match (every special command, menus, BUTTON variants, plugin link messages, props, sequences, faces, camera, select, security). Differences as `it.fails`. |
+| `luasitter2/compat/compat-lsl-plugins.test.ts` | The LSL plugin examples of the AVsitter2 docs and real AVsitter2 plugins (`[AV]Xcite!`, LockGuard, LockMeister, faces, camera, sequence, favs, root-control, root-RLV, `[AV]object` in props) next to LuaSitter2, compared with AVsitter2. Differences as `it.fails`. |
+| `luasitter2/scenarios.test.ts` | End-to-end scenarios: a chain rack with its rings in a prop or linked, with LockMeister cuffs; a freshly rezzed couples bench with many plugins; RLV with a relay worn by an avatar with an RLV viewer; furniture migrated from AVsitter (`AVpos`, `[AV]` notecards, `AVhipfix`). |
+| `luasitter2/robustness.test.ts` | Limits and hostile input with SLua's 128 KiB memory limit switched on: big notecards, adjustments from many avatars, long sessions, hostile link message payloads on every handled number, malformed notecard lines and link messages, other owners' objects on every channel. |
+| `luasitter2/timing.test.ts` | Timing: user actions 0 to 23 frames apart (sit, stand, pose, swap, touch, DUMP), every timer checked against its context changing. |
+| `luasitter2/lifecycle.test.ts` | The furniture's life: take and rez, shift-copy, given or sold (in place), deeded to a group, linking and unlinking while seated, teleporting away, props across a reset. |
+
+### LuaSitter1
+
+| File | What it checks |
+| - | - |
+| `luasitter1/sit/sitting.test.ts` | `LSsit`: notecard names and the `NAK` fallback, sitting, choosing a pose, standing, two sitters (SYNC, [SWAP], ETYPE 1, BUTTON), personal adjust ([SAVE] per pose and avatar, [DEFAULT]), pose changes within 0.5 s, the sit target nudge, 89999, 90170, the 10-adjustment limit. |
+| `luasitter1/sit/menus.test.ts` | `LSsit` menus and notecard: [SWAP] from a POSE, paging, MTYPE 2 with LOOP, MTYPE 3, the hip fix, long pose names, notecard errors, DUMP lines (6 decimals, pasted back), the menu on sit and [BACK] with and without `LSselect`, paged submenus. |
+| `luasitter1/sit/expressions.test.ts` | Expressions and the hip fix on [SWAP] and on standing up (same expression in both seats, stand after a swap, stand during a pose change, swaps after a pose change). |
+| `luasitter1/select.test.ts` | `LSselect` with real `LSsit` scripts: [SELECT], the paged seat menu, seat names, taken and free seats, SELECT 1, own seat, [ADJUST], `AVpos`, the `NAK` fallback, ◆ lines, everyone unseated when the notecard changes. |
+| `luasitter1/plus/extra-menu.test.ts` | `LSplus` [EXTRA] menu: camera, props ([SAVE]), sounds (volume, loop), items, faces with paging, [CLEAR], [BACK], [PAGE-], owner only, after a re-rez. |
+| `luasitter1/plus/plus.test.ts` | `LSplus` notecard lines (PROP, SOUND, ITEM, ANIM, CAMERA, numbered and held expressions, 1125, SYNC and BUTTON props), the `NAK` fallback, `AVpos`, notecard edits, inert copies, link messages from other prims, expression sequences on a swap; `LSprop` on its own. |
+| `luasitter1/adjuster/adjuster.test.ts` | `LSadjuster`: the [NEW] menu (POSE, SYNC, SUBMENU, paging, names), helper mode with `LShelper` (moving a pose, [SAVE], DUMP, helpers per sitter, swaps, removal), one adjuster per linkset, `/5 cleanup`. |
+| `luasitter1/adjuster/sync-helper.test.ts` | [HELPER] from a SYNC pose (two sitters, the 2 s fallback, one sitter; the SYNC and every helper kept) and [HELPER] unseating the owner like a stand. |
+| `luasitter1/adjuster/helper.test.ts` | `LShelper-script`: name, colour, size and hover text per sitter, POS (past 10 m), DONE / DONEA, SWAP, other owners, the 7-day self-delete, rezzed by hand. |
+| `luasitter1/sittarget-add.test.ts` | `LSsittarget-add`: extra sit targets in other prims, the root prim, start order, 90180 heard early, replies answered once, sitter numbers that change. |
+| `luasitter1/root.test.ts` | `LSroot` in the root prim and `LSroot-security` ([SECURITY], GROUP ONLY, refused avatars unseated once, refused touches). |
+| `luasitter1/lifecycle.test.ts` | Furniture life: take and rez, given or sold to a new owner, `LSplus` and `LSadjuster` after a sale in place. |
+| `luasitter1/compat/diff-avsitter1.test.ts` | Differential: the original AVsitter1 LSL scripts and LuaSitter1 side by side (MTYPE, LOOP, ETYPE, SYNC, swap, BUTTON, select, plus, root, root-security, helper DUMP, the AVsitter1 docs examples). Differences as `it.fails`. |
 
 ## How the tests work
 
-`helpers/furniture.ts` builds a piece of furniture: a linkset with the scripts, notecards and animations a test asks for, in a rezless World with avatars. It gives the tests short helpers (`sit`, `stand`, `touch`, `click` a dialog button, `say` on a channel, `playing` animations, `broadcast` a link message, `setNotecard` to edit inventory, `rezzed` props). Props are real objects rezzed from the furniture's inventory, with their scripts running, and the sit scripts can be put in a child prim (`childScripts`, `contentsLink`).
+`helpers/furniture.ts` builds a piece of furniture: a linkset with the scripts, notecards and animations a test asks for, in a rezless World with avatars standing 2 m away. It starts all scripts together, as Second Life does for a rezzed object, and gives the tests short helpers (`sit`, `stand`, `touch`, `click` a dialog button, `say` on a channel, `playing` animations, `broadcast` a link message, `setNotecard` to edit inventory, `rezzed` props). Props are real objects rezzed from the furniture's inventory, with their scripts running, and the sit scripts can be put in a child prim (`childScripts`, `contentsLink`). Options set the creator of the scripts and prims (`scriptCreator`, `primCreator`) and the experience of the props' scripts (`objectExperience`). Each script gets its own random seed (rezless seeds every script with 1 by default, so copies of a script would pick the same "random" channels) and runs out of memory at SLua's 128 KiB limit, as in Second Life (`memoryLimit`).
 
 Scripts whose presence is all that matters (for example 14 extra `[LS]sit N` copies when only `[LS]select` is under test) are loaded as empty placeholders.
 
 ## Differences from Second Life
 
-rezless simulates Second Life closely, but not in everything LuaSitter uses. The harness (`helpers/furniture.ts`) fills these gaps; each is explained in a comment there too:
+rezless simulates Second Life closely, including what LuaSitter relies on most: seated avatars are links of the object after its prims, the permissions of sitters and wearers are granted without a dialog, editing an object's contents sends `changed` (`CHANGED_INVENTORY`), and an avatar can chat on any channel. Where it differs, the tests work around it, each with a comment:
 
-- **Seated avatars as links.** In Second Life a seated avatar becomes an extra link of the object, and LuaSitter finds its sitters that way (`llGetNumberOfPrims`, `llGetLinkKey`). rezless doesn't model that, so the harness mocks both functions in every script. An avatar a script unseats (`llUnSit`) stops being a link at the next 100 ms step of `settle`.
-- **Automatic permissions.** Second Life grants animation permission to a script automatically when the avatar it asks is sitting on the object. The harness grants those requests at every 100 ms step of `settle`.
-- **Sitting when the sit target is taken.** In Second Life a second avatar can still sit on an object whose sit target is taken (AVsitter1 relies on this). rezless seats an avatar only on a free prim, so the harness picks a free prim, and fails the test if rezless refuses.
-- **Inventory changes.** rezless does not send `changed` (`CHANGED_INVENTORY`) when a test edits inventory, so `setNotecard` and `setItem` send it to the scripts in that prim.
-- **Avatar chat.** There is no "avatar says" call, so `say` delivers the message to the matching listens of every script.
-- **RLV relay.** No relay is simulated. The RLV tests check the commands the furniture says to the relay, and answer `@getstatus` the way a relay would (`relayAnswers` in `rlv.test.ts`).
+- **Sit position.** rezless seats an avatar exactly at the sit target. Second Life adds the avatar's own sit offset, which LuaSitter's sit targets make up for, so positions read from a seated avatar differ (see the `[SAVE]` test in `luasitter1/adjuster/adjuster.test.ts`).
+- **Sitting when the sit target is taken.** `sit` picks the prim an avatar clicking "Sit" gets: the first free sit target, else a free prim without one (AVsitter1 relies on a second avatar sitting on an object whose sit target is taken).
+- **RLV relay.** The RLV tests check the commands the furniture says to the relay, and answer `@getstatus` the way a relay would (`relayAnswers` in `luasitter2/rlv/_helpers.ts`).
 
 Things rezless does as Second Life does, which tests have to allow for:
 
-- **Forced delays.** Functions with a forced delay in Second Life also delay in rezless: `llDialog` 1 s, `llRezAtRoot` 0.1 s. A timer that comes due while a handler is held by such a delay runs right after it. For example, choosing a pose from the LuaSitter1 menu calls `llDialog`, so the 0.5 s wait before stopping the old animation is already over when the dialog answer returns; the timing test plays the pose by link message instead.
-- **Dialog answers settle.** `answerDialog` runs the listen handlers to completion, including those forced delays, so it can advance the clock.
-- **Link numbers.** In a one-prim object `llGetLinkNumber()` is 0, and several scripts only accept link messages from their own link number. Tests that fire `link_message` directly pass `sender_num` 0 there (or `script.host.linkNumber`).
+- **Timing.** Each script runs one event or timer tick per simulator frame (1/45 s), and an event a handler raises (a link message, chat, `changed`) runs a frame later at the earliest. A script busy with a long chain of events, or with several dialogs, takes a while to catch up; tests let time pass (`settle`, `advance`) before checking. `broadcast` sends one link message that all scripts get in the same frame.
+- **Forced delays.** Functions with a forced delay in Second Life also delay in rezless, ending on a frame: `llDialog` 1 s, `llRezAtRoot` 0.1 s. Events that come meanwhile wait. `click` and `say` let the answer finish, including such a delay, then let 1 s pass. For example, choosing a pose from the LuaSitter1 menu calls `llDialog`, so the 0.5 s wait before stopping the old animation is already over when the dialog answer returns; the timing test plays the pose by link message instead.
+- **Permissions.** A request to an avatar sitting on the object, or wearing it, is granted at once. A request to anyone else (an avatar on a helper object, a prop attaching to a sitter of the furniture) waits for the test to answer it (`grantPermissions` / `denyPermissions`). To test a refused request from a sitter, a test sets `autoGrantPermissions = 'none'` on that script first.
+- **`llUnSit` and `changed`.** A script that unseats an avatar in a handler that has not slept gets `changed` (`CHANGED_LINK`) before a link message it sends after the call.
+- **Link numbers.** In a one-prim object `llGetLinkNumber()` is 0, and 1 while someone sits on it. Several scripts only accept link messages from their own link number: tests that fire `link_message` directly pass `script.host.linkNumber`, which follows that rule.
+- **Notecards.** `ll.GetNotecardLineSync` answers `NAK` until the notecard has been read once through the dataserver, so the scripts fall back to `llGetNotecardLine` on their first read (and say "Reading..." where they do).
+- **`print()`** is said to the owner, like `llOwnerSay`: it is in a script's `chat` too. Tests that read a read-out filter it by type.
+- **Notices.** Second Life's own notices on `DEBUG_CHANNEL` (for example "Could not find animation", or "Unable to find specified agent to request permissions." for a made-up avatar key) appear as in-world, with the flood limit of 8 per prim in 16 s.
+- **Built-in animations.** rezless plays the default `sit` animation for a seated avatar, as Second Life does. The harness's `playing()` lists only the furniture's own animations, so built-in ones like `sit` are not in it.
+- **Inventory names.** Second Life drops non-ASCII characters from the names of items in a prim; Unicode pose names come from notecards.
 - **Giving items.** Giving an item to a prim that already has one with that name adds a numbered copy (`LSpos 1`). See the updater test.
-- **Timing.** A link message is handled on the next event, and some scripts wait briefly (for example the old animation stops a moment after the new one starts). Tests let time pass (`settle`, `advance`) before checking.
-
-A difference in strictness:
-
-- rezless refuses a `uuid` where Second Life's SLua definitions accept a `uuid` or a string (for example `ll.PlaySound`, `ll.StopAnimation`). The scripts pass strings there, which works in both, except where the helpers stop the animations from `ll.GetAnimationList` (uuids): those tests mock `llGetAnimationList` to return strings.
 
 Not covered (see `--coverage`): the `USES_PROPS` lines of `[LS]LockGuard` (tested with a changed copy of the script, which coverage does not count), and defensive branches no setup reaches. How animations look, exact positions in-world, the camera the viewer shows, and RLV viewer behaviour can only be checked in-world.
 
+## Size and work baseline
+
+`all-scripts/sizes.test.ts` and `all-scripts/work.test.ts` compare every script's code memory and the work of the main scripts with `test/perf-baseline.json`. After a change that is meant to make scripts bigger or busier, record the new values:
+
+```sh
+node test/run-tests.mjs sizes work --update-baseline
+```
+
 ## Adding tests
 
-Put new test files in `luasitter1/`, `luasitter2/` or `all-scripts/`, named `*.test.ts`. A test that fails because of a rezless limit, not a LuaSitter bug, should work around it in the harness with a comment explaining the difference from Second Life.
+Put a new test in the file of the script or feature it tests (see the tables above), not in a file of its own for the change or the bug: a test for a fix in the `[LS]sit` swap goes into `luasitter2/sit/swap.test.ts`, a test for an `[LS]root-RLV` timelock bug into `luasitter2/rlv/timelock.test.ts`. Describe the behaviour in the title, not the history of the change; a short "(regression: ...)" at the end may say which bug it guards. Start a new file (named `*.test.ts`, in the folder of its script) only for a new script or feature, or when a file grows past about 800 lines; then split it by sub-topic and add it to the table above. Tests that run the original AVsitter LSL scripts side by side go into `compat/`; tests that cross many scripts go into `scenarios.test.ts`, `robustness.test.ts`, `timing.test.ts` or `lifecycle.test.ts`.
+
+Helpers that several files of a folder use belong in that folder's `_helpers.ts`; helpers for every test belong in `helpers/furniture.ts`. A test that fails because of a rezless limit, not a LuaSitter bug, should work around it in the harness with a comment explaining the difference from Second Life.

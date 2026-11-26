@@ -2,72 +2,128 @@
 
 ## LuaSitter 3.0-lua1 (unreleased)
 
-First release of LuaSitter: a rewrite of AVsitter2 and AVsitter1 in SLua (Second Life's Lua). It is based on the AVsitter source code as of AVsitter `2.2p04` (development after release 2.2-03.01, including link message 90015). These notes list what is new, changed or fixed compared to AVsitter.
+First release of LuaSitter: AVsitter2 and AVsitter1 rewritten in SLua (Second Life's Lua). It is based on AVsitter `2.2p04` (the development version after release 2.2-03.01, with link message 90015). These notes compare LuaSitter with AVsitter. [What's new](luasitter/whats-new.md) explains the main changes in more detail.
 
 ### Highlights
 
-- All AVsitter2 and AVsitter1 scripts, plugins and utilities ported to SLua. Scripts are named `[LS]...` instead of `[AV]...`.
-- `AVpos` notecards are 100% compatible, and the link message API is unchanged, so LSL plugins keep working.
-- Fewer scripts:
-  - `[AV]sitA` + `[AV]sitB` merged into `[LS]sit` (one script per sitter instead of two);
-  - `[AV]root-RLV` + `[AV]root-RLV-extra` merged into `[LS]root-RLV`;
-  - `[AV]prop` + `[AV]sequence` + `[AV]favs` merged into `[LS]plugins`;
-  - `[AV]faces` + `[AV]camera` merged into `[LS]faces-camera` (one copy per sitter that needs a camera);
-  - six utilities merged into `LS-setup-checker` and `LS-notecard-tools`.
-- Faster notecard loading.
-- No blocking waits (`llSleep`): scripts stay responsive while they wait.
-- Migrate existing AVsitter furniture to LuaSitter with `LS-update-sender`.
+- Every AVsitter2 and AVsitter1 script, plugin and utility, rewritten in SLua. Script names start with `[LS]` instead of `[AV]`.
+- Existing `AVpos` notecards work unchanged. The link messages are the same, so LSL plugins keep working.
+- Fewer scripts: a 2-sitter bed with props, sequences, favourites, faces and cameras uses 6 scripts instead of 10.
+- Faster notecard loading. No script freezes while it waits (no `llSleep`).
+- `LS-update-sender` can migrate AVsitter furniture to LuaSitter.
 
 ### New
 
-- LuaSitter notecard names: `LSpos`, `[LS]Xcite_settings`, `[LS]sequence_settings` and the `LShipfix` animation. The AVsitter names (`AVpos`, `[AV]Xcite_settings`, `[AV]sequence_settings`, `AVhipfix`) are still read when the LuaSitter name is absent.
-- Per-sitter notecards named `LSpos sitter N` (based on AVsitter PR #151). For that sitter, the per-sitter notecard replaces their section of the main notecard. Names like `LSpos 1` / `AVpos 1` are not read, because Second Life gives those names to duplicate copies.
-- `LS-update-sender` Migrate mode: replaces the AVsitter scripts of the furniture around the sender with their LuaSitter versions (copies keep their number), after saying the plan in chat and asking APPLY. Notecards, props and other scripts are kept; a prim is only changed when every new script arrived.
-- `[LS]commands` plugin (optional): chat commands for sitters on channel 1888 (or `COMMANDS <channel>`), for gestures: menu, adjust, keys, swap, next, prev, rlv, help. Also arrow-key pose adjusting (0.01 m / 1° per press; Shift + Left / Right turn the pose) with a "Keys" button in the personal adjust menu. Commands follow `[LS]root-security` menu access, RLV roles, AMENU and SWAP. New link messages 90013, 90016, 90017, 90018.
-- `[LS]chains` plugin (optional): LockGuard V2 and LockMeister chains for every sitter from one script, set up in a `[LS]chains_settings` notecard (`CHAIN pose|sitter|cuff,ring,...`) instead of editing the script. Sitters can switch their chains on and off from the menu (link messages 90240/90241/90242, or an older product's own numbers with `TOGGLE`). `[LS]LockGuard` and `[LS]LockMeister` are unchanged. See [Chains](luasitter/chains.md).
-- `[LS]options` plugin (optional): change textures, colours, alpha, glow, fullbright, lights and sounds of named prims without custom scripts, for example a bed lamp, sheet colours or music. Set in a `[LS]options_settings` notecard, per pose (optionally per sitter), by menu button (link message 90250, or the numbers of existing BUTTON lines), or when everyone has stood up. See [Options](luasitter/options.md).
-- Notecard check: `LS-setup-checker` has a new NOTECARD check that lists, with notecard and line number, every line the pose notecards ignore or misread: missing animations or prop objects, position lines without a pose or with bad vectors, settings that are not numbers, names that clash once cut to 23 characters, SITTER sections without a sit script, lines without their plugin, unknown or lower-case commands, SYNC poses missing from a section. See [Troubleshooting](luasitter/troubleshooting.md).
-- Link message 90032: swap sitters and return to the menu (AVsitter issue #140).
-- RLV captives return to their previous pose (AVsitter PR #149 by Chorazin Allen).
-- Clearer RLV menus: "RLV ▸" in the pose menu and "◂ Poses" in the RLV menu move between the two; every RLV menu says whose menu it is, the status and what each button does; plain button names ("Capture", "Release", "Lock menu"/"Unlock menu", "Capture new…"). The AVsitter names still work, and 90100 still carries "Control...".
-- More than 11 sitters: menus with one button per sitter are paged with `[<<]` / `[>>]` when they don't fit in one dialog (seat menus, the "Which avatar?" menu and the RLV captive menu).
-- DUMP includes RLV settings (AVsitter issue #18) and the KFM, LROT, DFLT, WARN, BRAND, ROLES, ONSIT and full AMENU settings.
-- `LS-setup-checker` recognises LuaSitter and AVsitter scripts, reports mixed setups, says which pose notecard is in use and warns when both `LSpos` and `AVpos` are present.
-- The `[FACES]` adjust button only appears for sitters that have ANIM lines.
+- LuaSitter names: `LSpos`, `[LS]sequence_settings`, `[LS]Xcite_settings` and the `LShipfix` animation. The AVsitter names are read when the LuaSitter name is missing.
+- Per-sitter notecards named `LSpos sitter N` (based on AVsitter PR #151).
+- `[LS]commands` plugin: chat commands for gestures, and moving your pose with the arrow keys. See [Chat commands](luasitter/commands.md).
+- `[LS]chains` plugin: LockGuard and LockMeister chains for every sitter, set up in a notecard, with on/off buttons. See [Chains](luasitter/chains.md).
+- `[LS]options` plugin: lamps, sheet colours, music and other prim changes, per pose or by menu button. See [Options](luasitter/options.md).
+- `LS-setup-checker` NOTECARD check: lists notecard mistakes with their line numbers. See [Troubleshooting](luasitter/troubleshooting.md).
+- `LS-setup-checker` report: says which pose notecard is in use, and warns about mixed LuaSitter / AVsitter setups and about having both `LSpos` and `AVpos`.
+- `LS-update-sender` Migrate mode: replaces the AVsitter scripts of nearby furniture with LuaSitter scripts, after showing the plan.
+- `LS-update-sender` Range menu: 10 m, 20 m, 100 m (the default), the whole region, or the sender's prim size.
+- BUTTON lines: a `+` after the number keeps the menu open (`BUTTON Chains|90242+`).
+- Link message 90032: swap two sitters and give them their menu back (AVsitter issue #140).
+- RLV captives who come back return to their previous pose (AVsitter PR #149 by Chorazin Allen).
+- Clearer RLV menus: "RLV ▸" and "◂ Poses" buttons, a status line, help text and plain button names. The old button names still work.
+- More than 11 sitters: menus that list sitters are paged with `[<<]` / `[>>]`.
+- DUMP also writes the RLV settings (AVsitter issue #18) and KFM, LROT, DFLT, WARN, BRAND, ROLES, ONSIT and the full AMENU value.
 
 ### Changed
 
-- `[LS]adjuster` may stay in sold furniture: a customer who owns it is told they can use it to adjust, add and save poses. The creator is reminded on every rez (and in its [NEW] menu) to delete it before selling if customers should not edit poses.
-- DUMP and the `[LS]menu` readout say which notecard to paste into (`LSpos`, or `AVpos` when that is the notecard in use).
-- DUMP, the setup report and the notecard shifter print to chat only. The web "Settings copy" upload was removed.
-- Changing the pose notecard (`LSpos` or `AVpos`) or the sequence notecard reloads `[LS]plugins` as a whole: props are removed first (as `[AV]prop` did on an AVpos change) and favourites, which are kept in memory only, are cleared.
-- DUMP plugin ids are now `[LS]plugins`, `[LS]faces-camera` and `[LS]root-RLV` (link message 90020). LSL plugins that used `[AV]prop`, `[AV]faces` or `[AV]camera` as DUMP ids must use these.
-- Saving a camera for sitter N from the adjuster needs the `[LS]faces-camera N` copy (as `[AV]camera N` before).
-- `LS-update-sender`:
-  - touching it gives an Update / Migrate / Range menu (AVsitter: touching started the update);
-  - range: 10 m, 20 m, Shout 100 m (the default), Region, or Prim size (AVsitter: half the sender's X size, at most 20 m). A small sender box now reaches the furniture around it. Region names the objects found and asks before updating;
-  - furniture that answers late is no longer missed: it asks again and waits until the answers stop (AVsitter asked once and often reported "Found 0 prims");
-  - after an update it asks REMOVE / KEEP for the update receivers of the prims it changed (AVsitter kept them).
-- `LS-update-receiver` no longer labels the furniture with its name as hover text; set `show_name = true` in the script for the old shop label.
+- Merged scripts: `[AV]sitA` + `[AV]sitB` into `[LS]sit`; `[AV]root-RLV` + `[AV]root-RLV-extra` into `[LS]root-RLV`; `[AV]prop` + `[AV]sequence` + `[AV]favs` into `[LS]plugins`; six utilities into `LS-setup-checker` and `LS-notecard-tools`.
+- DUMP, the setup report and the notecard shifter print to chat only. There is no web "Settings copy".
+- DUMP and the `[LS]menu` readout say which notecard to paste into (`LSpos`, or `AVpos` when that is the one in use).
+- DUMP script ids (link message 90020) are `[LS]plugins`, `[LS]faces`, `[LS]camera`, `[LS]root-RLV` and `[LS]commands`. LSL plugins that used `[AV]prop` as a DUMP id must use `[LS]plugins`.
+- `[LS]adjuster` may stay in sold furniture: a customer who owns it can adjust and save poses with it. On every rez it reminds the creator to delete it if customers should not edit poses.
+- The `[FACES]` button in the adjust menu only appears for sitters that have ANIM lines.
+- Editing the pose notecard or the sequence notecard reloads `[LS]plugins`: props are removed and favourites are cleared.
+- Saved personal positions ([SAVE], [SAVE ALL]) are limited by free memory. The oldest are forgotten first.
+- `[LS]sit` remembers who sits on each seat in linkset data (keys starting with `LSsit:`), so seated avatars keep their seat after a reset. Don't delete these keys or reset the linkset data while avatars sit.
+- `LS-update-sender`: touching it opens a menu (Update, Migrate, Range) instead of starting the update. After a run it asks whether to remove the update receivers.
+- `LS-update-receiver` shows no name label (hover text) unless `show_name = true` is set in the script.
 
-### Fixed (AVsitter bugs)
+### Fixed
 
-- The update receiver left its name label (hover text) on the furniture when it removed itself, so sold copies kept it.
-- `[LS]menu` prop chooser and `[LS]adjuster` animation/prop/face chooser: with several long names no chooser appeared (the dialog text went over Second Life's 512-byte limit).
-- `[LS]Xcite!`: an `XCITE *|<sitter>|...` line, the default for all poses of one sitter, was ignored.
-- `[LS]select`: choosing your own seat no longer swaps you with yourself (AVsitter PR #158).
-- `[LS]menu`: 90004/90005 open the requested submenu (AVsitter PR #78, issues #75 and #77).
-- `[LS]object`: props that never get attach permission remove themselves after 120 seconds (AVsitter PR #32, issue #17).
-- DUMP no longer stalls (AVsitter issue #109) and is safe from copy/paste damage to the separator character (issues #147, #152).
-- `[LS]root-RLV`: time added in the Timelock menu now counts down when the furniture has no `TIMELOCK` line (it stayed frozen until Stop / Start).
-- `[LS]root-RLV` Un/Dress > Browse #RLV: a folder with a long non-ASCII name made the whole menu fail.
-- `[LS]sit`: a pose added from the helper whose name already exists later in the menu saved its position on the wrong entry.
-- Many smaller bugs; see [What's new](luasitter/whats-new.md) and the `-- FIX:` comments in the scripts.
+AVsitter bugs fixed in LuaSitter. Each fix is marked with a `-- FIX:` comment in the script.
+
+Sitting:
+
+- Facial expressions and the hip fix kept playing after the sitter stood up or swapped seats (also in LuaSitter1).
+- An expression written with spaces in an ANIM line (`smile| 2 |1`) was never stopped.
+- When two avatars sat down at the same moment, or one sat down as another stood up, one of them got no pose.
+- Two swaps of the same seats in quick succession left one sitter without a pose.
+- After the pose notecard was saved or the scripts were reset, seated avatars had no pose or menu. They now keep their own seat and pose.
+- [SWAP] between two seats with the same animation left one sitter in the default sit pose.
+- An avatar who stood up before accepting a swap was still animated.
+- Position lines (`{name}`) of pose names longer than 23 characters were ignored.
+- A pose notecard too big for the script's memory crashed `[LS]sit`, `[LS]faces` or `[LS]camera`. They stop reading and tell the owner on which line.
+- [SAVE ALL] deleted the wrong personal positions.
+- A sit target number out of range in a prim description broke the sit targets.
+
+Menus:
+
+- Pose, menu, button or seat names in non-Latin letters (Japanese, Cyrillic, emoji), or seat names over 24 letters, made the whole menu disappear. Long names are shortened on the button only.
+- `[LS]menu`: a button name used in several submenus always sent the first one's message.
+- `[LS]menu`: link messages 90004 and 90005 did not open the requested submenu (AVsitter PR #78, issues #75 and #77).
+- `[LS]menu` prop chooser and `[LS]adjuster` choosers: with several long names, no chooser appeared.
+- `[LS]select`: choosing your own seat swapped you with yourself (AVsitter PR #158).
+- `[LS]root-control`: sitter buttons in "Which avatar?" were scrambled with more than 3 sitters, and sitters whose names start alike shared one button.
+- `[LS]root-security`: a sitter who lost menu access could keep using a menu that was already open.
+- Favourites: the page buttons counted the wrong list.
+
+DUMP and adjuster:
+
+- DUMP stalled (AVsitter issue #109).
+- After a copy and paste of the scripts, DUMP could write `POSE|name|anim` (AVsitter issues #147 and #152).
+- Two DUMPs started close together mixed their lines. A second [DUMP] is ignored until the first one ends.
+- After the furniture was sold in place, the setup commands (`/5 cleanup` and others) still answered the previous owner (also in LuaSitter1).
+- Saving a camera for sitter N without a `[LS]camera N` copy saved nothing and said nothing. The adjuster tells the owner to add the copy.
+- The camera [CLEAR] skipped the last prim.
+
+RLV (`[LS]root-RLV`):
+
+- Editing the pose notecard while someone was captured left them restricted.
+- After the pose notecard was saved while avatars sat, their relays were not heard until someone sat or stood.
+- When the timelock ran out, captives who were logged off were captured again on relog, with no time limit.
+- [STOP] in the pose menu ignored the menu lock (link message 90015 respected it).
+- A refused capture from the menu left the menu locked with nobody captured.
+- The Restrict and Un/Dress menus kept working after their captive was released or someone else took control.
+- A second relay, or the captive typing on the capture status channel, could start a stopped timelock.
+- Time added in the Timelock menu did not count down when the notecard had no `TIMELOCK` line.
+- Un/Dress > Browse #RLV failed with a long folder name in non-Latin letters.
+- Listens leaked on every sit and relay search until the listen limit was reached.
+- Without a ROLES line, ONSIT CAPTURE did nothing until someone stood up.
+
+Props, sequences and Xcite!:
+
+- A prop that rezzed late (region lag) after its pose ended stayed rezzed.
+- The props' chat channel accepted commands from other owners' objects.
+- Two pieces of furniture that picked the same prop channel removed each other's props.
+- A prop that was out when the scripts were reset was never removed.
+- Props that never got attach permission stayed rezzed. They remove themselves after 120 seconds (AVsitter PR #32, issue #17).
+- Sequences and `[LS]Xcite!`: "/10" and higher named the wrong sitter.
+- `[LS]Xcite!`: `XCITE *|<sitter>|...` lines (the default for one sitter) were ignored.
+- `[LS]Xcite!` kept sending the arousal of a sitter who stood up.
+
+Updater:
+
+- Updates with many items skipped the items past Second Life's 1024-byte chat limit. (The original LSL sender still has this limit with a long item list: use `LS-update-sender` for big updates.)
+- The sender often missed furniture that answered late ("Found 0 prims").
+- The receiver left its name label on the furniture when it removed itself.
+
+LuaSitter1:
+
+- `LSadjuster`: [HELPER] from a SYNC pose rezzed a helper for the first sitter only.
+- `LSsittarget-add`: copies added one after the other could take the same sit target.
+- `LSplus`: the volume chosen in the sound menu was not kept.
+- `LSadjuster`: [HELPER] from a SYNC pose sent the pose back to the first one when someone sat on a helper.
+- `LSplus`: after a [SWAP], the old seat's facial expression could start on the avatar who moved.
 
 ### Removed
 
-- `[AV]sitB`, `[AV]root-RLV-extra`, and separate prop, sequence, favourites, faces and camera scripts (merged).
-- Link messages 90299 and 90302 (were internal between `[AV]sitA` and `[AV]sitB`).
+- Link messages 90299 and 90302 (only used between `[AV]sitA` and `[AV]sitB`).
 - The settings dump web service (`php/`).
 
 ## AVsitter history

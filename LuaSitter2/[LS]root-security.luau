@@ -21,6 +21,8 @@
     "menu" is handled like a touch by that sitter; other commands are
     answered with 90016 when the sitter has menu access.
   - An unknown answer in the Sit/Menu dialog keeps the current setting.
+  - FIX: narrowing Menu access (to OWNER or GROUP) closes the menus already
+    open (90033), so a sitter who lost access can't keep using theirs.
 ]]
 
 local VERSION = "3.0-lua1"
@@ -32,10 +34,6 @@ local NULL = tostring(NULL_KEY)
 
 local function K(s: string?): uuid
     return touuid(s or "") or NULL_KEY
-end
-
-local function isKey(s: string?): boolean
-    return s ~= nil and s ~= "" and s ~= NULL and touuid(s) ~= nil
 end
 
 local function int(v: any): number
@@ -62,21 +60,6 @@ local function L(t: {any}, i: number): string
     return tostring(v)
 end
 
-local function orderButtons(b: {string}): {string}
-    local out = {}
-    local n = #b
-    for _, r in { {n - 2, n}, {n - 5, n - 3}, {n - 8, n - 6}, {n - 11, n - 9} } do
-        for i = math.max(r[1], 1), r[2] do
-            table.insert(out, b[i])
-        end
-    end
-    return out
-end
-
-local function randomChannel(): number
-    return -(math.floor(ll.Frand(2147483520)) + 1)
-end
-
 --------------------------------------------------------------------------
 local active_sitter = ""
 local active_script_channel = 0
@@ -88,17 +71,14 @@ local SIT_INDEX = 1 -- 1-based index into SIT_TYPES
 local MENU_INDEX = 1 -- 1-based index into MENU_TYPES
 local lastmenu = ""
 local menuTimer: any = nil
-
-local function owner(): string
-    return tostring(ll.GetOwner())
-end
+local ownClears = 0 -- 90033 messages we sent (not to close our own menu)
 
 local function pass_security(id: string, context: string): boolean
     local TYPE = if context == "MENU" then MENU_TYPES[MENU_INDEX] else SIT_TYPES[SIT_INDEX]
     if TYPE == "GROUP" then
         return ll.SameGroup(K(id))
     end
-    return id == owner() or TYPE == "ALL"
+    return id == tostring(ll.GetOwner()) or TYPE == "ALL"
 end
 
 local function check_sitters()
@@ -139,9 +119,17 @@ end
 
 local function dialog(text: string, menu_items: {string})
     ll.ListenRemove(menu_handle)
-    menu_channel = randomChannel()
+    menu_channel = -(math.floor(ll.Frand(2147483520)) + 1)
     menu_handle = ll.Listen(menu_channel, "", ll.GetOwner(), "")
-    ll.Dialog(ll.GetOwner(), product .. " " .. VERSION .. "\n\n" .. text, orderButtons(menu_items), menu_channel)
+    -- rows of three from the last: llDialog fills the dialog from the bottom
+    local ordered = {}
+    local n = #menu_items
+    for _, r in { {n - 2, n}, {n - 5, n - 3}, {n - 8, n - 6}, {n - 11, n - 9} } do
+        for i = math.max(r[1], 1), r[2] do
+            table.insert(ordered, menu_items[i])
+        end
+    end
+    ll.Dialog(ll.GetOwner(), product .. " " .. VERSION .. "\n\n" .. text, ordered, menu_channel)
     -- close the listen after 10 minutes
     if menuTimer then
         LLTimers:off(menuTimer)
@@ -154,20 +142,21 @@ end
 
 local function main_menu()
     local buttons = { "Sit", "Menu" }
-    if isKey(active_sitter) then
+    if active_sitter ~= "" and active_sitter ~= NULL and touuid(active_sitter) ~= nil then -- (a key)
         table.insert(buttons, 1, "[BACK]")
     end
     dialog("Sit access: " .. SIT_TYPES[SIT_INDEX] .. "\nMenu access: " .. MENU_TYPES[MENU_INDEX] .. "\n\nChange security settings:", buttons)
     lastmenu = ""
 end
 
-local function rlv_flag(): string
-    return if check_for_RLV() then "1" else "0"
+-- 90202: is [LS]root-RLV present ("1" / "0")
+local function send_rlv_flag()
+    ll.MessageLinked(LINK_SET, 90202, if check_for_RLV() then "1" else "0", "")
 end
 
 LLEvents:on("link_message", function(sender: number, num: number, msg: string, id: string)
     if num == 90201 then
-        ll.MessageLinked(LINK_SET, 90202, rlv_flag(), "")
+        send_rlv_flag()
     elseif num == 90006 then
         if ll.GetInventoryType(menucontrol_script) ~= INVENTORY_SCRIPT then
             register_touch(id, int(msg), sender, false)
@@ -185,7 +174,7 @@ LLEvents:on("link_message", function(sender: number, num: number, msg: string, i
     elseif num == 90100 then
         local data = ll.ParseString2List(msg, { "|" }, {})
         if L(data, 2) == "[SECURITY]" then
-            if id == owner() then
+            if id == tostring(ll.GetOwner()) then
                 active_script_channel = int(L(data, 1))
                 active_sitter = L(data, 3)
                 main_menu()
@@ -199,7 +188,11 @@ LLEvents:on("link_message", function(sender: number, num: number, msg: string, i
             end
         end
     elseif num == 90033 then
-        ll.ListenRemove(menu_handle)
+        if ownClears > 0 then
+            ownClears -= 1 -- ours: keep the security menu open
+        else
+            ll.ListenRemove(menu_handle)
+        end
     end
 end)
 
@@ -214,7 +207,7 @@ LLEvents:on("listen", function(_chan: number, _name: string, id: uuid, msg: stri
         return
     else
         if msg == "[BACK]" then
-            ll.MessageLinked(LINK_SET, 90101, tostring(active_script_channel) .. "|[ADJUST]|" .. tostring(id), active_sitter)
+            ll.MessageLinked(LINK_SET, 90101, active_script_channel .. "|[ADJUST]|" .. tostring(id), active_sitter)
         elseif lastmenu == "Sit" then
             -- FIX: upstream set the index to -1 for an unknown answer; keep the current one.
             SIT_INDEX = table.find(SIT_TYPES, msg) or SIT_INDEX
@@ -222,7 +215,15 @@ LLEvents:on("listen", function(_chan: number, _name: string, id: uuid, msg: stri
             check_sitters()
             return
         elseif lastmenu == "Menu" then
+            local before = MENU_INDEX
             MENU_INDEX = table.find(MENU_TYPES, msg) or MENU_INDEX
+            -- FIX: upstream only checked menu access when a menu was opened, so a
+            -- menu already open stayed usable after access was narrowed: close the
+            -- open menus (90033, clear menu listens)
+            if MENU_INDEX ~= before and MENU_TYPES[MENU_INDEX] ~= "ALL" then
+                ownClears += 1
+                ll.MessageLinked(LINK_SET, 90033, "", "")
+            end
             main_menu()
             return
         end
@@ -243,4 +244,4 @@ LLEvents:on("touch_end", function(events: {DetectedEvent})
 end)
 
 -- Init (was state_entry)
-ll.MessageLinked(LINK_SET, 90202, rlv_flag(), "")
+send_rlv_flag()

@@ -8,8 +8,8 @@ Differences from AVsitter2:
 - In SLua the 4th link message parameter is a string, not a key. LSL scripts still receive it as a key.
 - Messages that only travelled between `[AV]sitA` and `[AV]sitB` are no longer sent: **90299**, **90302**, and the 90300/90301 that sitA sent to sitB while reading the notecard. `[LS]sit` still accepts **90300**/**90301** from `[LS]adjuster`, and still broadcasts **90055**.
 - Messages that only travelled between `[AV]root-RLV` and `[AV]root-RLV-extra` became function calls inside `[LS]root-RLV` (see that script's header for details). **90208**/**90209** are no longer sent, but `[LS]root-RLV` still answers them.
-- New: **90032** (swap and return the menu), for the `[LS]commands` plugin **90013**, **90016**, **90017**, **90018**; for the `[LS]chains` plugin **90240**, **90241**, **90242**; and for the `[LS]options` plugin **90250**. `[LS]root-RLV` also answers the DUMP chain (90020/90021/90022).
-- `[AV]prop`, `[AV]sequence` and `[AV]favs` are one script, `[LS]plugins`; `[AV]faces` and `[AV]camera` are `[LS]faces-camera`. In the DUMP chain (90020) the script ids are `[LS]plugins`, `[LS]faces-camera` (one request per sitter, answered by the copy responsible for that sitter) and `[LS]root-RLV`.
+- New: **90032** (swap and return the menu), for the `[LS]commands` plugin **90013**, **90016**, **90017**, **90018**; for the `[LS]chains` plugin **90240**, **90241**, **90242**; and for the `[LS]options` plugin **90250**. `[LS]root-RLV` also answers the DUMP chain (90020/90021/90022), and `[LS]root-security` also sends [90033](#90033). A BUTTON line can end its number with `+` to keep the menu open (see [90200](#90200)).
+- `[AV]prop`, `[AV]sequence` and `[AV]favs` are one script, `[LS]plugins`; `[AV]faces` is `[LS]faces` and `[AV]camera` (+ copies) is `[LS]camera` (+ copies). In the DUMP chain (90020) the script ids are `[LS]plugins`, `[LS]faces`, `[LS]camera`, `[LS]root-RLV` and `[LS]commands`; `[AV]faces` and `[AV]camera` are asked too when they are in the prim (see [90020](#90020)).
 
 This list is not intended for the casual user. Public API info for general users can be found [here](https://avsitter.github.io/avsitter2.html) (it applies to LuaSitter2 too, with `[LS]` script names).
 
@@ -28,12 +28,12 @@ Play a pose defined in the pose notecard (`LSpos` or `AVpos`).
         integer = apply the pose to a sitter e.g. SITTER 0.
 
 ### 90001
-Play an overlay animation ([LS]adjuster, [LS]faces-camera).
+Play an overlay animation ([LS]adjuster, [LS]faces).
 
     llMessageLinked(LINK_THIS,90001,<ANIMATION_FILE>,<AVATAR_UUID>);
 
 ### 90002
-Stop an additional animation ([LS]adjuster, [LS]faces-camera).
+Stop an additional animation ([LS]adjuster, [LS]faces).
 
     llMessageLinked(LINK_THIS,90002,<ANIMATION_FILE>,<AVATAR_UUID>);
 
@@ -46,7 +46,7 @@ Same as 90005 but returns to top level of the menu (used by [LS]root-RLV when pr
 ### 90005
 Give the menu. Optionally set controller avatar and/or submenu.
 
-Note: [LS]menu only accepts the first form below; it does not accept TOMENU or CONTROLLER_UUID.
+Note: [LS]menu accepts `""` or the name of one of its MENUs as `<TOMENU>` (that submenu opens, AVsitter PR #78), with `<AVATAR_UUID>` only; it does not accept `-1` or `<CONTROLLER_UUID>|<AVATAR_UUID>`.
 
     llMessageLinked(LINK_SET,90005,"",<AVATAR_UUID>);
     llMessageLinked(LINK_SET,90005,<TOMENU>,[<CONTROLLER_UUID>|<AVATAR_UUID>]);
@@ -120,8 +120,10 @@ Tells a script to [DUMP] settings.
 
     llMessageLinked(LINK_THIS,90020,<SITTER>,<SCRIPT_NAME>);
 
+The script answers when `<SCRIPT_NAME>` is its own name, as in AVsitter: `[LS]plugins`, `[LS]faces` (every sitter), `[LS]root-RLV`, `[LS]commands`. `[LS]camera` copies answer as `[AV]camera` did: `[LS]camera N` answers `<SCRIPT_NAME>` `[LS]camera` with `<SITTER>` N (or its full name), so `[LS]adjuster` asks `[LS]camera` for sitter N only when `[LS]camera N` is in the prim.
+
 ### 90021
-Tells [LS]adjuster to ask the next script to [DUMP] settings.
+Tells [LS]adjuster to ask the next script to [DUMP] settings. `<SCRIPT_NAME>` is the name the script was asked with (`[LS]camera` for every camera copy).
 
     llMessageLinked(LINK_THIS,90021,<SITTER#>,<SCRIPT_NAME>);
 
@@ -143,7 +145,7 @@ New in LuaSitter. Same as 90030 (swap two sitters), and afterwards the menu is g
     llMessageLinked(LINK_THIS,90032,<SITTER#>,<SITTER#>);
 
 ### 90033
-[LS]root-control tells listeners in [LS]sit & [LS]root-security scripts to reset after capture to prevent captive using an open menu, and when someone "takes control of menu".
+[LS]root-control tells listeners in [LS]sit & [LS]root-security scripts to reset after capture to prevent captive using an open menu, and when someone "takes control of menu". In LuaSitter, [LS]root-security also sends it when the owner narrows Menu access (to OWNER or GROUP), so menus already open stop working.
 
     llMessageLinked(LINK_SET,90033,"","");
 
@@ -241,6 +243,8 @@ Used by oldschool HELPER 1 method - stop animate.
 ### 90100
 Menu choice from [LS]sit, also for the "RLV ▸" button (sent as "Control..."). Upstream [AV]root-RLV-extra also sent it for [BACK]; in [LS]root-RLV that is a direct call.
 
+For "[STOP]", [LS]root-RLV checks the menu lock as for [90015](#90015): while the keys are held, a [STOP] whose id is an avatar other than the controller is refused (upstream [AV]root-RLV ignored the lock here). An id that is not an avatar key stops as before.
+
 ### 90101
 Menu choice. Sent and received by several scripts.
 
@@ -253,16 +257,18 @@ Menu choice. Sent and received by several scripts.
 [LS]adjuster add PROP line to [LS]plugins (props).
 
 ### 90172
-[LS]adjuster add ANIM line to [LS]faces-camera.
+[LS]adjuster add ANIM line to [LS]faces (`<SITTER#>`, `<ANIMATION>` or `none`).
 
 ### 90173
 [LS]menu add PROP line to [LS]plugins (props).
 
 ### 90174
-[LS]adjuster add CAMERA line to [LS]faces-camera.
+[LS]adjuster add CAMERA line to [LS]camera (`<SITTER#>`, `<EYE>|<FOCUS>` or `none`; handled by the copy of that sitter, `[LS]camera N`).
 
 ### 90200
 Default integer for a BUTTON line in the pose notecard. Used to rez props. If UUID is specified, menu is returned to that avatar. A second UUID can be specified to rez the prop for one avatar, but return the menu to another.
+
+LuaSitter: a `+` after the number of any BUTTON line (`BUTTON Chains|90242+`) makes [LS]sit (or [LS]menu) show the menu again after sending the message. The message itself is unchanged; LSL reads `90242+` as 90242 too.
 
 ### 90220
 Same as 90200 but no menu is returned. 
@@ -303,7 +309,7 @@ Default integer for a SEQUENCE line in the pose notecard. Used by [LS]plugins (s
     llMessageLinked(LINK_THIS,90211,"",<CONTROLLER_UUID>);
 
 ### 90230
-Control [LS]faces-camera cameras with BUTTON or link message.
+Control [LS]camera cameras with BUTTON or link message.
 
     llMessageLinked(LINK_THIS,90230,<CAMERA_NAME>,<AVATAR_UUID>);
 

@@ -346,9 +346,15 @@ For AVprop script examples click [here](avsitter2_lsl_examples_avprop.md).
 
 ## LuaSitter notes
 
-- `[AV]prop` is part of `[LS]plugins` in LuaSitter (together with sequences and favourites). `[AV]object` and `[AV]menu` are `[LS]object` and `[LS]menu`. Put `[LS]object` inside your props. LuaSitter and AVsitter prop scripts talk the same chat protocol, so existing props with `[AV]object` still work with `[LS]plugins`.
+- **Scripts:** `[AV]prop` is part of `[LS]plugins` (together with sequences and favourites). `[AV]object` and `[AV]menu` are `[LS]object` and `[LS]menu`. Put `[LS]object` inside your props. Props with `[AV]object` also work with `[LS]plugins`, because both use the same chat protocol.
 - **Experience:** the "AVsitter" experience by Code Violet in the section above comes only with the packaged AVsitter `[AV]object`. `[LS]object` uses an experience only if you compile it with one of your own (choose it in the script editor); otherwise each attachment prop asks for permission to attach.
-- **Props clean up after themselves:** a prop that asks to attach and gets no answer within 120 seconds, or whose furniture disappears, removes itself (AVsitter issue #17).
-- **`[LS]menu` menus by link message:** 90004 opens the top menu and 90005 with a submenu name opens that submenu (AVsitter issues #75 and #77).
+- **Props clean up after themselves:** an attachment prop that gets no answer to its permission request within 120 seconds removes itself. A prop that rezzes late (region lag), after its pose ended or its sitter stood up, is removed as soon as it reports in.
+- **Only your own objects:** `[LS]plugins` ignores the prop messages SAVEPROP, REZ and DEREZ from objects of another owner.
 - PROP lines must be in the main `LSpos` or `AVpos` notecard (not in per-sitter `LSpos sitter N` notecards).
-- Changing the LSpos/AVpos or sequence notecard reloads `[LS]plugins`; rezzed props are removed first, as `[AV]prop` did on an AVpos change.
+- Changing the pose notecard or the sequence notecard reloads `[LS]plugins`; rezzed props are removed first, as `[AV]prop` did when the AVpos notecard changed.
+- **`[LS]menu`:**
+  - link message 90004 opens the top menu, and 90005 with a submenu name opens that submenu;
+  - after a prop button, the menu shows the submenu you were in again (`[AV]menu` went back to the top menu);
+  - a button name used in several submenus sends the message of the button that was clicked (AVsitter always used the first one in the notecard);
+  - long names with non-Latin characters (Japanese, Cyrillic, emoji) are shortened on the button only; the link message and DUMP keep the full name;
+  - a `+` after the number in a BUTTON line keeps the menu open (see [BUTTON](avsitter2_avpos.md#button)).

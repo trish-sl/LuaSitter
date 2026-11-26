@@ -2,21 +2,21 @@
 
 ## LuaSitter
 
-- [What's new in LuaSitter](luasitter/whats-new.md): everything that differs from AVsitter.
+- [What's new in LuaSitter](luasitter/whats-new.md): what differs from AVsitter.
 - [Migrating from AVsitter](luasitter/migrating-from-avsitter.md): which script replaces which.
 - [Chat commands and arrow keys](luasitter/commands.md): the `[LS]commands` plugin (gestures, moving your pose with the keys).
 - [Chains](luasitter/chains.md): the `[LS]chains` plugin (LockGuard and LockMeister chains set up by notecard, with on/off).
 - [Options](luasitter/options.md): the `[LS]options` plugin (lamps, sheet colours, music: textures, colours, light, glow and sounds per pose or button).
 - [Troubleshooting: notecard check](luasitter/troubleshooting.md): what the problems listed by the `LS-setup-checker` NOTECARD check mean and how to fix them.
 - [Writing plugins in Lua](luasitter/lua-plugins.md): SLua plugin examples.
-- [Release notes](RELEASE_NOTES.md)
+- [Release notes](RELEASE_NOTES.md): the complete list of changes and fixes.
 - [LuaSitter2 scripts](../LuaSitter2/README.md): what each script does and where it goes.
 - [LuaSitter2 link messages](../LuaSitter2/LINK_MESSAGES.md)
 - [LuaSitter1 scripts](../LuaSitter1/README.md)
 
 ## User guide (from the AVsitter documentation)
 
-The notecard format and features are the same as AVsitter's, so the AVsitter user guide applies to LuaSitter. Where the guide says "AVpos", LuaSitter also accepts the new name `LSpos` (see [Notecard names](luasitter/migrating-from-avsitter.md#notecard-names)). Each page starts with a note about LuaSitter, and some pages end with a "LuaSitter notes" section.
+The notecard format and features are the same as AVsitter's, so the AVsitter user guide applies to LuaSitter. Where the guide says "AVpos", LuaSitter also reads the name `LSpos` (see [Notecard names](luasitter/migrating-from-avsitter.md#notecard-names)). Each page starts with a note about LuaSitter, and some pages end with a "LuaSitter notes" section.
 
 ### LuaSitter2 (AVsitter2)
 

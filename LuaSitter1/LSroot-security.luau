@@ -52,8 +52,8 @@ LLEvents:on("touch_end", function(events: { DetectedEvent })
 end)
 
 LLEvents:on("link_message", function(_sender: number, num: number, msg: string, id: string)
-    local uid = touuid(id) or NULL_KEY
     if msg == "[SECURITY]" then
+        local uid = touuid(id) or NULL_KEY
         if id == tostring(ll.GetOwner()) then
             security_index = security_index % #SECURITY_TYPES + 1
             ll.MessageLinked(LINK_SET, 0, SECURITY_TYPES[security_index], "")
@@ -62,7 +62,7 @@ LLEvents:on("link_message", function(_sender: number, num: number, msg: string, 
             ll.InstantMessage(uid, "Sorry, only the owner can change this.")
         end
         ll.MessageLinked(LINK_SET, 90005, "", id)
-    elseif num == 90060 and pass_security(uid) then
+    elseif num == 90060 and pass_security(touuid(id) or NULL_KEY) then
         ll.MessageLinked(LINK_SET, 90005, "", id)
     end
 end)

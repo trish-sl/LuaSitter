@@ -42,18 +42,22 @@
       instead of llSleep; the request for the prop lines (90020) is queued after
       the menu lines, so the output order is unchanged. [RESET] waits 1 s on a
       timer instead of llSleep(1) before resetting.
+    - BUTTON lines: a "+" after the number (BUTTON Lamp|90250+) keeps the menu open.
+    - FIX: a button name used in two submenus always triggered the first one in the
+      notecard (upstream searched the whole menu list). The answer is matched to the
+      button shown in the dialog; other answers search the open menu first.
+    - FIX: names are cut to 23 characters, which can be more than the 24 BYTES
+      llDialog allows for a button (non-Latin names): llDialog refused the whole
+      menu. Only the dialog label is shortened now (on a character boundary; a
+      shortened label gets a number to make it unique on the page, labels that fit
+      are shown as written, as upstream); the answer is mapped back to the full name, so the link
+      message, 90005 menu names and DUMP keep the name as before.
 ]]
 
 local product = "LuaSitter menu"
 local version = "3.0-lua1"
-local verbose = 0
 -- Pose notecard: "LSpos" (LuaSitter name) is used when present, else "AVpos" (AVsitter name).
--- posCard(n) gives the name of sitter n's own notecard: "LSpos sitter N".
-local function posCard(n: number?): string
-    if n then
-        -- per-sitter notecard: never "LSpos 1", the name Second Life gives a duplicate copy
-        return "LSpos sitter " .. tostring(n)
-    end
+local function posCard(): string
     if ll.GetInventoryType("LSpos") ~= INVENTORY_NOTECARD and ll.GetInventoryType("AVpos") == INVENTORY_NOTECARD then
         return "AVpos"
     end
@@ -72,15 +76,24 @@ local function charLen(s: string): number
     return utf8.len(s) or #s
 end
 
+-- s cut to at most n bytes, on a UTF-8 character boundary
+local function cutBytes(s: string, n: number): string
+    if #s <= n then
+        return s
+    end
+    local cut = n
+    while cut > 0 and bit32.band(string.byte(s, cut + 1) or 0, 0xC0) == 0x80 do
+        cut -= 1
+    end
+    return string.sub(s, 1, cut)
+end
+
 local function K(s: string?): uuid
     return touuid(s or "") or NULL_KEY
 end
 
-local function int(v: any): number
-    if type(v) == "number" then
-        return if v >= 0 then math.floor(v) else math.ceil(v)
-    end
-    local s = tostring(v or "")
+-- LSL (integer) cast of a string
+local function int(s: string): number
     local sign, hex = string.match(s, "^%s*([-+]?)0[xX](%x+)")
     if hex then
         local n = tonumber(hex, 16) or 0
@@ -89,15 +102,9 @@ local function int(v: any): number
     return tonumber(string.match(s, "^%s*([-+]?%d+)")) or 0
 end
 
-local function L(t: {any}, i: number): string
-    if i < 0 then
-        i = #t + 1 + i
-    end
-    local v = t[i]
-    if v == nil then
-        return ""
-    end
-    return tostring(v)
+-- llList2String of a list of strings (1-based)
+local function L(t: {string}, i: number): string
+    return t[i] or ""
 end
 
 local function startsWith(s: string, p: string): boolean
@@ -152,16 +159,16 @@ local number_per_page = 9
 local menu_pages = 0
 local last_text = ""
 local menuTimer: any = nil
+-- dialog label -> 1-based MENU_LIST index of the entry it shows (menu dialog only)
+local shown: {[string]: number} = {}
 
 -- 0-based access to MENU_LIST, like llList2String(MENU_LIST, i)
 local function ML(i: number): string
     return MENU_LIST[i + 1] or ""
 end
 
-local function Out(level: number, out: string)
-    if verbose >= level then
-        print(ll.GetScriptName() .. "[" .. version .. "] " .. out)
-    end
+local function Out(out: string)
+    print(ll.GetScriptName() .. "[" .. version .. "] " .. out)
 end
 
 -- "[LS]plugins" (its PROP module), or the LSL "[AV]prop" for mixed setups;
@@ -203,48 +210,39 @@ local function check_avsit(): boolean
 end
 
 -- DUMP output queue: each line is said 0.2 s after the previous one (upstream slept
--- 0.2 s before each line); Readout_Then queues an action after the queued lines.
-local outQueue: {() -> ()} = {}
+-- 0.2 s before each line); Readout_Say(false) queues the request for the prop lines
+-- (90020) after the queued lines.
+local outQueue: {string | false} = {}
 local pumping = false
 
 local function pump()
-    local nextItem = table.remove(outQueue, 1)
-    if nextItem then
-        nextItem()
-    else
+    local item = table.remove(outQueue, 1)
+    if item == nil then
         pumping = false
+    elseif item then
+        LLTimers:once(0.2, function()
+            local objectname = ll.GetObjectName()
+            ll.SetObjectName("")
+            ll.RegionSayTo(ll.GetOwner(), 0, "◆" .. item)
+            ll.SetObjectName(objectname)
+            pump()
+        end)
+    else
+        ll.MessageLinked(LINK_THIS, 90020, "0", prop_script() or "[LS]plugins") -- Dump prop settings
+        pump()
     end
 end
 
-local function startPump()
+local function Readout_Say(say: string | false)
+    table.insert(outQueue, say)
     if not pumping then
         pumping = true
         pump()
     end
 end
 
-local function Readout_Say(say: string)
-    table.insert(outQueue, function()
-        LLTimers:once(0.2, function()
-            local objectname = ll.GetObjectName()
-            ll.SetObjectName("")
-            ll.RegionSayTo(ll.GetOwner(), 0, "◆" .. say)
-            ll.SetObjectName(objectname)
-            pump()
-        end)
-    end)
-    startPump()
-end
-
-local function Readout_Then(fn: () -> ())
-    table.insert(outQueue, function()
-        fn()
-        pump()
-    end)
-    startPump()
-end
-
 local function dialog(av: string, menu_text: string, menu_items: {string})
+    shown = {} -- avmenu sets it again after showing the menu
     ll.Dialog(K(av), product .. " " .. version .. "\n\n" .. menu_text, orderButtons(menu_items), menu_channel)
     last_menu_unixtime = os.time()
     -- the listen is closed 120 s after the last dialog
@@ -392,6 +390,8 @@ local function avmenu(return_pages: boolean, av: string): number
         return pages
     end
     local page_start = current_menu + 1 + menu_page * items_per_page
+    -- the page's entries: index, label stem and "*" of a T: entry
+    local page: {{any}} = {}
     for j = page_start, page_start + items_per_page - 1 do
         if j < #MENU_LIST then
             local entry = ML(j)
@@ -399,13 +399,45 @@ local function avmenu(return_pages: boolean, av: string): number
                 break
             end
             local pfx = string.sub(entry, 1, 2)
-            if pfx ~= "T:" and pfx ~= "S:" and pfx ~= "B:" then
-                table.insert(menu_items1, entry)
-            else
+            local name = entry
+            if pfx == "T:" or pfx == "S:" or pfx == "B:" then
                 local first = L(ll.ParseString2List(entry, {"|"}, {}), 1)
-                table.insert(menu_items1, ll.GetSubString(first, 3, 99999))
+                name = ll.GetSubString(first, 3, 99999)
+            end
+            local stem, star = name, ""
+            if pfx == "T:" and string.sub(name, -1) == "*" then
+                stem, star = string.sub(name, 1, -2), "*"
+            end
+            table.insert(page, {j, stem, star})
+        end
+    end
+    -- FIX: llDialog takes at most 24 bytes per button; upstream cut names to
+    -- 23 characters. Shorten the label only, and only a shortened label gets a number
+    -- to make it unique on this page: labels that fit are shown as written, as upstream
+    -- (an exact duplicate, like two "-" spacers, triggers its first entry, as upstream).
+    local labels: {[string]: number} = {}
+    for _, e in page do
+        local stem, star = e[2], e[3]
+        if #stem <= 24 - #star then
+            local label = stem .. star
+            if not labels[label] then
+                labels[label] = e[1] + 1
             end
         end
+    end
+    for _, e in page do
+        local j, stem, star = e[1], e[2], e[3]
+        local label = stem .. star
+        if #stem > 24 - #star then
+            label = cutBytes(stem, 24 - #star) .. star
+            local k = 1
+            while labels[label] do
+                k += 1
+                label = cutBytes(stem, 24 - #star - #tostring(k)) .. tostring(k) .. star
+            end
+            labels[label] = j + 1
+        end
+        table.insert(menu_items1, label)
     end
     if menu_items2[1] == "[BACK]" then
         table.insert(menu_items1, 1, "[BACK]")
@@ -416,6 +448,7 @@ local function avmenu(return_pages: boolean, av: string): number
     listen_handle = ll.Listen(menu_channel, "", K(av), "")
     table.move(menu_items2, 1, #menu_items2, #menu_items1 + 1, menu_items1)
     dialog(av, custom_text, menu_items1)
+    shown = labels
     return 0
 end
 
@@ -443,6 +476,20 @@ local function menu_check(name: string, id: string, msg: string, menu_function: 
     else
         ll.Dialog(K(id), product .. " " .. version .. "\n\n" .. "Sorry, the owner has set this menu to: " .. MENUCONTROL_TYPES[MENUCONTROL_INDEX], {"OK"}, -585868)
     end
+end
+
+-- 1-based MENU_LIST index of button "B:<name>": in the open menu first (FIX: upstream
+-- took the first button of that name anywhere in the notecard), else anywhere.
+local function findButton(name: string): number?
+    local entry = "B:" .. name
+    local i = current_menu + 1
+    while i < #MENU_LIST and not startsWith(ML(i), "M:") do
+        if ML(i) == entry then
+            return i + 1
+        end
+        i += 1
+    end
+    return table.find(MENU_LIST, entry)
 end
 
 local function naming()
@@ -492,21 +539,40 @@ LLEvents:on("listen", function(_channel: number, _name: string, uid: uuid, msg: 
         end
         return
     end
+    -- a label of the menu dialog: the entry it shows (its label may be shortened)
+    local shownIndex = shown[msg]
+    if shownIndex then
+        local first = L(ll.ParseString2List(MENU_LIST[shownIndex] or "", {"|"}, {}), 1)
+        if string.sub(first, 2, 2) == ":" then
+            msg = ll.GetSubString(first, 3, 99999)
+        end
+    end
     local mindex_test = table.find(MENU_LIST, "M:" .. msg)
     if mindex_test then
         menu_page = 0
         current_menu = mindex_test - 1
     end
-    mindex_test = table.find(MENU_LIST, "B:" .. msg)
+    if shownIndex and startsWith(MENU_LIST[shownIndex] or "", "B:") then
+        mindex_test = shownIndex
+    else
+        mindex_test = findButton(msg)
+    end
     if mindex_test then
         local button_data = split(DATA_LIST[mindex_test] or "", SEP)
+        local toucher = id
         if L(button_data, 2) ~= "" then
             msg = L(button_data, 2)
         end
         if L(button_data, 3) ~= "" then
             id = L(button_data, 3)
         end
-        ll.MessageLinked(LINK_SET, int(L(button_data, 1)), msg, id)
+        local n = int(L(button_data, 1))
+        ll.MessageLinked(LINK_SET, n, msg, id)
+        -- LuaSitter: a "+" after the number (BUTTON Chains|90242+) keeps the menu open;
+        -- the number is read as before (LSL's cast also ignores the "+")
+        if n ~= 90005 and string.sub(ll.StringTrim(L(button_data, 1), STRING_TRIM), -1) == "+" then
+            avmenu(false, toucher)
+        end
         return
     elseif msg == "[>>]" or msg == "[<<]" then
         if choosing then
@@ -570,16 +636,14 @@ LLEvents:on("listen", function(_channel: number, _name: string, uid: uuid, msg: 
                 end
             end
         end
-        Readout_Then(function()
-            ll.MessageLinked(LINK_THIS, 90020, "0", prop_script() or "[LS]plugins") -- Dump prop settings
-        end)
+        Readout_Say(false) -- then the prop lines
         return
     elseif msg == "[SAVE]" and id == owner() then
         ll.MessageLinked(LINK_SET, 90101, "0|" .. msg, "") -- Menu choice notification
         options_menu()
         return
     elseif msg == "[CLEAR]" then
-        Out(0, "Props have been cleared!")
+        Out("Props have been cleared!")
         ll.MessageLinked(LINK_THIS, 90200, "", "") -- Clear props
     elseif msg == "[RESET]" then
         ll.MessageLinked(LINK_THIS, 90200, "", "") -- Clear props
@@ -600,7 +664,7 @@ LLEvents:on("listen", function(_channel: number, _name: string, uid: uuid, msg: 
         end
     elseif id == owner() and table.find(MENUCONTROL_TYPES, msg) then
         MENUCONTROL_INDEX = table.find(MENUCONTROL_TYPES, msg) or 1
-        Out(0, "Menu access set to: " .. MENUCONTROL_TYPES[MENUCONTROL_INDEX])
+        Out("Menu access set to: " .. MENUCONTROL_TYPES[MENUCONTROL_INDEX])
         if prop_script() then
             options_menu()
             return
@@ -737,10 +801,10 @@ if string.find(ll.GetScriptName(), " ", 1, true) then
 end
 if not removed and not check_avsit() then
     notecard_key = posCardSig()
-    Out(0, "Loading...")
+    Out("Loading...")
     if ll.GetInventoryType(notecard_name) == INVENTORY_NOTECARD then
         readNotecard(notecard_name, onNotecardLine, function(_total: number)
-            Out(0, tostring(#MENU_LIST) .. " menu items Ready, Memory: " .. tostring(ll.GetFreeMemory()))
+            Out(tostring(#MENU_LIST) .. " menu items Ready, Memory: " .. tostring(ll.GetFreeMemory()))
             ll.PassTouches(0)
             if MTYPE == 3 then
                 ll.PassTouches(1)

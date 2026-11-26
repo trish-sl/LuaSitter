@@ -80,7 +80,7 @@ Starting from version 2.2-04, you can use `WARN 3` at the top of the notecard, t
 
 ## LuaSitter notes
 
-- These commands work unchanged in LuaSitter2.
-- LuaSitter's [DUMP] includes `HELPER`, `KFM`, `LROT`, `WARN` and `DFLT` when they differ from the default, so you do not need to add them by hand after pasting a new dump. (AVsitter2's DUMP included only `HELPER`.)
+- These commands work the same in LuaSitter2.
+- The LuaSitter [DUMP] includes `HELPER`, `KFM`, `LROT`, `WARN` and `DFLT` when they differ from the default, so you don't need to add them by hand after pasting a new dump. (AVsitter2's DUMP included only `HELPER`.)
 - `WARN 0` only hides the "not enough prims" warning, as in AVsitter2.
-- `[AV]prop` is part of `[LS]plugins` in LuaSitter; `WARN 2` and `WARN 3` work the same there.
+- `WARN 2` and `WARN 3` apply to `[LS]plugins`, which contains the prop script.

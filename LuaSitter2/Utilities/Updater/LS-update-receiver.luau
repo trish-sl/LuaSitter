@@ -40,6 +40,26 @@
   sender loaded (not running), only if all of those arrived. It only deletes
   known AVsitter script names and only starts known LuaSitter ones; it never
   deletes notecards, objects or other scripts.
+  For a [BOX] object the sender lists the new scripts with MIGRATE_EXPECT
+  instead of MIGRATE_START: they are checked the same way, but left not
+  running. (Before, a [BOX] got no list, so its AVsitter scripts were deleted
+  even when the new ones had not arrived.)
+
+  FIX: the OBJECT_HERE answer was one chat message, cut at 1024 bytes when
+  many items matched (~25 items): the items after the cut were not updated
+  and the item cut in two looked changed. When the answer does not fit, it is
+  now split into several OBJECT_HERE messages (LS-update-sender merges the
+  answers of one prim). An answer that fits is one message, as upstream.
+  The original LSL sender handles each OBJECT_HERE as another prim, and when
+  it sends the receiver (start parameter -1: all objects deleted) it resends
+  only the objects listed in that message; so every part repeats the
+  objects' entries, and the LSL sender resends them every time. The objects
+  are repeated while they leave room for one other item in each part (about
+  1024 bytes of objects, ~14 props of 25-character names; before: half of
+  that). Limit: when the objects alone do not fit, they are split too, and the
+  LSL sender can delete the props listed in a part other than the one it
+  reloads the receiver from. LS-update-sender merges the parts and has no
+  such limit.
 ]]
 
 local pin = -29752
@@ -60,7 +80,7 @@ local show_name = false
 -- still the label this script sets (a creator's own hover text is kept).
 local function removeSelf()
     if ll.GetPrimitiveParams({ PRIM_TEXT })[1] == ll.GetObjectName() then
-        ll.SetText("", vector(0, 0, 0), 0)
+        ll.SetText("", ZERO_VECTOR, 0)
     end
     ll.SetRemoteScriptAccessPin(0)
     ll.RemoveInventory(ll.GetScriptName())
@@ -96,7 +116,7 @@ local AV_TO_LS: {[string]: string} = {
     ["[AV]root"] = "[LS]root", ["[AV]root-security"] = "[LS]root-security",
     ["[AV]prop"] = "[LS]plugins", ["[AV]sequence"] = "[LS]plugins", ["[AV]favs"] = "[LS]plugins",
     ["[AV]menu"] = "[LS]menu", ["[AV]object"] = "[LS]object",
-    ["[AV]faces"] = "[LS]faces-camera", ["[AV]camera"] = "[LS]faces-camera",
+    ["[AV]faces"] = "[LS]faces", ["[AV]camera"] = "[LS]camera",
     ["[AV]root-RLV"] = "[LS]root-RLV", ["[AV]root-RLV-extra"] = "",
     ["[AV]root-control"] = "[LS]root-control",
     ["[AV]LockGuard"] = "[LS]LockGuard", ["[AV]LockGuard-object"] = "[LS]LockGuard-object",
@@ -123,6 +143,8 @@ end
 
 local pending_remove: {string} = {}
 local pending_start: {string} = {}
+-- the new scripts of a [BOX] object: checked like pending_start, not started
+local pending_expect: {string} = {}
 
 -- say "<head>|name|name..." in messages that fit in chat (at least one message)
 local function sayList(head: string, names: {string})
@@ -157,9 +179,11 @@ end
 local function migrateGo()
     local me = tostring(ll.GetKey())
     local missing: {string} = {}
-    for _, s in pending_start do
-        if ll.GetInventoryType(s) ~= INVENTORY_SCRIPT then
-            table.insert(missing, s)
+    for _, list in { pending_start, pending_expect } do
+        for _, s in list do
+            if ll.GetInventoryType(s) ~= INVENTORY_SCRIPT then
+                table.insert(missing, s)
+            end
         end
     end
     if #missing > 0 then
@@ -184,52 +208,101 @@ local function migrateGo()
     end
     pending_remove = {}
     pending_start = {}
+    pending_expect = {}
+end
+
+-- answer an OBJECT_SEARCH: "OBJECT_HERE|name|key|name|key..." with the items found
+local CHAT_MAX = 1024 -- bytes of one chat message
+local function objectHere(data: {string})
+    local reply: {string} = {} -- "name|key" of every item found, in the order asked
+    local objects: {string} = {} -- the same for the objects (props)
+    local others: {string} = {} -- and for the other items
+    for i = 2, #data do
+        local item = data[i]
+        local t = ll.GetInventoryType(item)
+        if t ~= INVENTORY_NONE then
+            local pair = item .. "|" .. tostring(ll.GetInventoryKey(item))
+            table.insert(reply, pair)
+            table.insert(if t == INVENTORY_OBJECT then objects else others, pair)
+        end
+    end
+    if #reply == 0 then
+        return
+    end
+    local all = table.concat(reply, "|")
+    local head = "OBJECT_HERE"
+    if #head + 1 + #all <= CHAT_MAX then
+        ll.RegionSay(pin, head .. "|" .. all) -- fits: one message, as upstream
+        return
+    end
+    -- too long for one message: split. Every part starts with the objects (when they
+    -- leave room), so the LSL sender, which takes each part for another prim, resends
+    -- the objects whenever it reloads the receiver (which deletes them all).
+    -- The objects are repeated while they leave room for the longest other item in each
+    -- part (before: only while they took at most half a message, so with ~8 props or more
+    -- the LSL sender deleted the props listed in the parts it did not reload from).
+    local objs = table.concat(objects, "|")
+    local longest = 0 -- the longest "|name|key" of the other items
+    for _, pair in others do
+        longest = math.max(longest, 1 + #pair)
+    end
+    if #objects == 0 or #head + 1 + #objs + longest > CHAT_MAX then
+        -- too many objects to repeat: split them as the other items (with the LSL sender,
+        -- props listed only in a part it does not reload from can be deleted)
+        objs = ""
+        table.move(objects, 1, #objects, #others + 1, others)
+    end
+    local start = if objs == "" then head else head .. "|" .. objs
+    local msg = start
+    local items = 0 -- items in msg besides the repeated objects
+    for _, pair in others do
+        if items > 0 and #msg + 1 + #pair > CHAT_MAX then
+            ll.RegionSay(pin, msg)
+            msg = start
+            items = 0
+        end
+        msg ..= "|" .. pair
+        items += 1
+    end
+    ll.RegionSay(pin, msg)
 end
 
 LLEvents:on("listen", function(_chan: number, _name: string, id: uuid, msg: string)
-    if ll.GetOwnerKey(id) ~= ll.GetOwner() then
+    -- the command (the first field) is tested before parsing: receivers also hear each
+    -- other's long answers (OBJECT_HERE, MIGRATE_HERE...)
+    local cmd = string.match(msg, "^[^|]*")
+    if not (cmd == "OBJECT_SEARCH" or cmd == "MIGRATE_SEARCH" or cmd == "RECEIVER_REMOVE" or cmd == "MIGRATE_REMOVE"
+        or cmd == "MIGRATE_START" or cmd == "MIGRATE_EXPECT" or cmd == "MIGRATE_GO")
+        or ll.GetOwnerKey(id) ~= ll.GetOwner() then
         return
     end
-    local data = ll.ParseStringKeepNulls(msg, { "|" }, {})
-    local cmd = data[1]
     if cmd == "MIGRATE_SEARCH" then
         migrateSearch()
         return
-    elseif cmd == "RECEIVER_REMOVE" then
+    end
+    local data = ll.ParseStringKeepNulls(msg, { "|" }, {})
+    if cmd == "RECEIVER_REMOVE" then
         -- RECEIVER_REMOVE|<prim key>|<prim key>... (the sender's REMOVE after a run)
         local me = tostring(ll.GetKey())
         if table.find(data, me, 2) then
             ll.RegionSay(pin, "RECEIVER_REMOVED|" .. me)
             removeSelf()
         end
-        return
-    elseif cmd == "MIGRATE_REMOVE" or cmd == "MIGRATE_START" or cmd == "MIGRATE_GO" then
-        if data[2] ~= tostring(ll.GetKey()) then
-            return -- for another prim
-        end
-        if cmd == "MIGRATE_GO" then
-            migrateGo()
-        else
-            local list = if cmd == "MIGRATE_REMOVE" then pending_remove else pending_start
-            for i = 3, #data do
-                if data[i] ~= "" then
-                    table.insert(list, data[i])
-                end
+    elseif cmd == "OBJECT_SEARCH" then
+        objectHere(data)
+    -- MIGRATE_REMOVE, MIGRATE_START, MIGRATE_EXPECT, MIGRATE_GO
+    elseif data[2] ~= tostring(ll.GetKey()) then
+        return -- for another prim
+    elseif cmd == "MIGRATE_GO" then
+        migrateGo()
+    else
+        local list = if cmd == "MIGRATE_REMOVE" then pending_remove
+            elseif cmd == "MIGRATE_START" then pending_start
+            else pending_expect
+        for i = 3, #data do
+            if data[i] ~= "" then
+                table.insert(list, data[i])
             end
-        end
-        return
-    end
-    if cmd == "OBJECT_SEARCH" then
-        local reply: {string} = {}
-        for i = 2, #data do
-            local item = data[i]
-            if ll.GetInventoryType(item) ~= INVENTORY_NONE then
-                table.insert(reply, item)
-                table.insert(reply, tostring(ll.GetInventoryKey(item)))
-            end
-        end
-        if #reply > 0 then
-            ll.RegionSay(pin, "OBJECT_HERE|" .. table.concat(reply, "|"))
         end
     end
 end)
@@ -258,7 +331,10 @@ if ll.GetScriptName() ~= RECEIVER_NAME then
 end
 ll.SetRemoteScriptAccessPin(pin)
 ll.Listen(pin, "", NULL_KEY, "")
-LLTimers:once(0.1, function()
-    tick()
-    LLTimers:every(10, tick)
-end)
+-- the timer only sets the label: none without show_name (no wake-up every 10 s in every prim)
+if show_name then
+    LLTimers:once(0.1, function()
+        tick()
+        LLTimers:every(10, tick)
+    end)
+end

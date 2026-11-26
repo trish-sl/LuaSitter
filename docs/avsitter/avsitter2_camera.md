@@ -86,6 +86,7 @@ CAMERA Sit2|<0.12466, -1.65931, 3.34216>|<0.12805, -1.20604, 2.45079>
 
 ## LuaSitter notes
 
-- Cameras and facial expressions are one script in LuaSitter: `[LS]faces-camera`. Use one copy per sitter for cameras (`[LS]faces-camera`, `[LS]faces-camera 1`, ...), as with `[AV]camera`: camera control is a permission a script holds for one avatar. To save a camera for sitter N from the adjuster, copy N must be present.
-- Copy N also reads CAMERA lines from a per-sitter `LSpos sitter N` notecard when one exists.
-- **Camera by menu button** (see also the Q&A link above): add `BUTTON <label>|90230|<camera_name>`, where `<camera_name>` is the &lt;trigger_name&gt; of a CAMERA line. 90230 returns the menu, 90231 does not; `RESET` as the camera name goes back to the camera of the current pose. See [90230 in the link message reference](../../LuaSitter2/LINK_MESSAGES.md#90230).
+- The script is `[LS]camera`. Use one copy per sitter that has cameras (`[LS]camera`, `[LS]camera 1`, ...), as with `[AV]camera`: camera control is a permission a script holds for one avatar only.
+- **Saving a camera from the adjuster:** for sitter N, `[LS]camera N` must be in the prim; if it is missing, the adjuster tells you which copy to add. Without any camera script, the adjuster saves the camera as a prim property, as in AVsitter.
+- Each copy also reads CAMERA lines from its sitter's `LSpos sitter N` notecard when one exists. If the notecard has more CAMERA lines than the script's memory holds (about 700 per sitter), it reads up to that point and tells the owner the line.
+- **Camera by menu button** (see also the Q&A link above): add `BUTTON <label>|90230|<camera_name>`, where `<camera_name>` is the &lt;trigger_name&gt; of a CAMERA line. 90230 shows the menu again, 90231 does not; `RESET` as the camera name goes back to the camera of the current pose. See [90230 in the link message reference](../../LuaSitter2/LINK_MESSAGES.md#90230).

@@ -32,16 +32,19 @@
     - "Is there a sit script" accepts "[LS]sit" or the LSL "[AV]sitA".
     - Removing a prop that avatars sit on waits 1 s after unseating them on a
       timer (upstream: llSleep(1)) before it says DEREZ and dies.
+    - FIX: REM_ALL / REM_INDEX / REM_WORLD / REM_WORN were obeyed from any object on
+      the prop channel (one of 9000): a second piece of furniture that drew the same
+      channel removed this furniture's props. They are obeyed only from the object
+      that rezzed the prop (any prim of it: [LS]plugins and the LSL [AV]prop say them
+      from the prim that rezzed). A prop whose rezzer is unknown obeys any object,
+      as upstream.
 ]]
 
 local local_attach_channel = -2907539
+local NULL = tostring(NULL_KEY)
 
 local function K(s: string?): uuid
     return touuid(s or "") or NULL_KEY
-end
-
-local function isKey(s: string?): boolean
-    return s ~= nil and s ~= "" and s ~= tostring(NULL_KEY) and touuid(s) ~= nil
 end
 
 local function int(v: any): number
@@ -52,12 +55,9 @@ local function int(v: any): number
     return tonumber(string.match(s, "^%s*([-+]?%d+)")) or 0
 end
 
+-- llList2String for the string entries read here (1-based)
 local function L(t: {any}, i: number): string
-    local v = t[i]
-    if v == nil then
-        return ""
-    end
-    return tostring(v)
+    return t[i] or ""
 end
 
 --------------------------------------------------------------------------
@@ -70,7 +70,7 @@ local prop_point = 0
 local experience_denied_reason = 0
 local pending_permissions = false
 local originalowner = ""
-local parentkey = tostring(NULL_KEY)
+local parentkey = NULL
 
 local inPropState = false
 local listens: {number} = {} -- every listen opened in "state prop"
@@ -117,6 +117,20 @@ local function startPermTimer()
             end
         end
     end)
+end
+
+-- Is the speaker id the object that rezzed this prop (or another prim of it)?
+-- Unknown rezzer: true (upstream behaviour).
+local function fromRezzer(id: uuid): boolean
+    if parentkey == NULL or parentkey == "" then
+        return true
+    end
+    if tostring(id) == parentkey then
+        return true
+    end
+    local theirRoot = ll.GetObjectDetails(id, {OBJECT_ROOT})[1]
+    local parentRoot = ll.GetObjectDetails(K(parentkey), {OBJECT_ROOT})[1]
+    return theirRoot ~= nil and parentRoot ~= nil and tostring(theirRoot) == tostring(parentRoot)
 end
 
 local function attachOrDetach()
@@ -175,7 +189,7 @@ local function enterPropState()
     end
 
     local rezzer = ll.GetObjectDetails(ll.GetKey(), {OBJECT_REZZER_KEY})[1]
-    parentkey = if rezzer ~= nil then tostring(rezzer) else tostring(NULL_KEY)
+    parentkey = if rezzer ~= nil then tostring(rezzer) else NULL
 
     local parentPoint = ll.GetObjectDetails(K(parentkey), {OBJECT_ATTACHED_POINT})[1]
     if start ~= 0 and int(parentPoint or 0) == 0 then
@@ -210,7 +224,8 @@ LLEvents:on("attach", function(id: uuid)
     if not inPropState or comm_channel == 0 then
         return
     end
-    if isKey(tostring(id)) then
+    local sid = tostring(id)
+    if sid ~= "" and sid ~= NULL and touuid(sid) ~= nil then
         stopPermTimer()
         pending_permissions = false
         table.insert(listens, ll.Listen(local_attach_channel, "", NULL_KEY, ""))
@@ -276,6 +291,10 @@ LLEvents:on("listen", function(_channel: number, _name: string, id: uuid, messag
             startPermTimer()
         end
     elseif string.sub(command, 1, 4) == "REM_" then
+        -- FIX: only the furniture that rezzed this prop may remove it (upstream: any object)
+        if not fromRezzer(id) then
+            return
+        end
         local remove = false
         if command == "REM_ALL" then
             remove = true

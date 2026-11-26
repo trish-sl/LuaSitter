@@ -180,6 +180,6 @@ See the following pages for AVsitter2 script examples:
 ## LuaSitter notes
 
 - All link messages on this page work the same with LuaSitter2, so your LSL plugins keep working. The complete list is in [LINK_MESSAGES.md](../../LuaSitter2/LINK_MESSAGES.md).
-- **New message 90032:** like [90030](#message-90030) (swap two sitters), but the swapped sitters get their menu back afterwards (AVsitter issue #140).
+- **New message 90032:** like [90030](#message-90030) (swap two sitters), but the swapped sitters get their menu back afterwards.
 - If your script checks for AVsitter scripts by name, use `[LS]sit` instead of `[AV]sitA`.
 - To write plugins in SLua, see [Writing plugins in Lua](../luasitter/lua-plugins.md).

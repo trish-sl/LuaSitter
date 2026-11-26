@@ -376,6 +376,10 @@ See the following pages for AVsitter1 script examples:
 ## LuaSitter notes
 
 - **Script names:** `AVsit` is `LSsit` (`LSsit 1`, `LSsit 2`, ...), `AVadjuster` is `LSadjuster`, `AVselect` is `LSselect`, `AVplus` is `LSplus`, `Root` is `LSroot`, `Root-Security` is `LSroot-security`, `SitTarget-Add` is `LSsittarget-add`, and the `AVprop` script inside props is `LSprop`. The helper object can be named `LShelper` (with `LShelper-script` inside); an `AVhelper` object also works. Do not mix LSL `AVsit` and Lua `LSsit` scripts in one prim. See [LuaSitter1/README.md](../../LuaSitter1/README.md).
-- **Remove the setup tools:** the "no-transfer" remark in step 7 is about the AVsitter package. With LuaSitter, remove `LSadjuster` and the helper before selling because they are setup tools; `/5 cleanup` still deletes both.
+- **Remove the setup tools:** the "no-transfer" remark in step 7 is about the AVsitter package. With LuaSitter, remove `LSadjuster` and the helper before selling because they are setup tools; `/5 cleanup` deletes both.
+- **[EXTRAS] menu:** the button that opens the LSplus extras menu is labelled **[EXTRA]** in the menu (as in AVsitter1).
+- **Fixes compared to AVsitter1:**
+  - facial expressions and the hip fix animation stop when the avatar stands up, and the old seat's expressions stop on a [SWAP];
+  - [HELPER] chosen from a SYNC pose rezzes a helper for every sitter;
+  - several `LSsittarget-add` prims added one after the other each get their own sit target.
 - **Utilities:** the "Notecard-Generator", "MLP-Converter" and "SitTarget-Remove" scripts have no LuaSitter1 version.
-- **[EXTRAS] menu:** the button that opens the AVplus/LSplus extras menu is labelled **[EXTRA]** in the menu (as in AVsitter1).

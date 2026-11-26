@@ -74,19 +74,6 @@ local function isKey(s: string): boolean
     return string.match(s, "^%x%x%x%x%x%x%x%x%-%x%x%x%x%-%x%x%x%x%-%x%x%x%x%-%x%x%x%x%x%x%x%x%x%x%x%x$") ~= nil
 end
 
--- every number in a text ("1 0.5 0", "<1, 0.5, 0>")
-local function numbers(s: string): {number}
-    local out = {}
-    for token in string.gmatch(s, "[-+]?[%d%.]+") do
-        local n = tonumber(token)
-        if n == nil then
-            return {}
-        end
-        table.insert(out, n)
-    end
-    return out
-end
-
 -- a colour from 0-1 values, or 0-255 when any value is above 1
 local function colour(n: {number}): vector
     local scale = if n[1] > 1 or n[2] > 1 or n[3] > 1 then 255 else 1
@@ -160,129 +147,6 @@ end
 --------------------------------------------------------------------------
 -- reading the notecard
 --------------------------------------------------------------------------
-local function parseTarget(line: number, text: string): Target?
-    local prim, faceText = string.match(text, "^(.-)%s*:%s*([%d%s,]+)$")
-    local faces = {}
-    if prim and #linksOf(trim(prim)) == 0 and #linksOf(trim(text)) > 0 then
-        prim = nil -- a prim name with a colon in it, such as "Clock 12:30"
-    end
-    if prim and prim ~= "" then
-        for f in string.gmatch(faceText or "", "%d+") do
-            local face = tonumber(f) or 0
-            if face > 7 then
-                problem(line, "face " .. f .. " (faces are 0 to 7).")
-                return nil
-            end
-            table.insert(faces, face)
-        end
-    else
-        prim = text
-    end
-    prim = trim(prim)
-    if prim == "" then
-        problem(line, "no target prim (a prim name, * or root).")
-        return nil
-    end
-    if #linksOf(prim) == 0 then
-        problem(line, "no prim named \"" .. prim .. "\".")
-        return nil
-    end
-    return {
-        prim = prim, faces = faces,
-        texture = nil, color = nil, alpha = nil, glow = nil, fullbright = nil,
-        light = nil, sound = nil, volume = 1, loop = false,
-    }
-end
-
--- one "keyword value" setting into the target; false (and a problem) when wrong
-local function parseSetting(line: number, t: Target, setting: string): boolean
-    local word, value = string.match(setting, "^(%S+)%s*(.-)$")
-    word = string.lower(word or "")
-    value = trim(value)
-    local lower = string.lower(value)
-    local n = numbers(value)
-    if word == "texture" then
-        if value == "" or not (isKey(value) or ll.GetInventoryType(value) == INVENTORY_TEXTURE) then
-            problem(line, "texture \"" .. value .. "\" is not in the prim's contents (or not a UUID).")
-            return false
-        end
-        t.texture = value
-    elseif word == "color" or word == "colour" then
-        if #n < 3 then
-            problem(line, "color needs three numbers, for example color 1 0.5 0.")
-            return false
-        end
-        t.color = colour(n)
-    elseif word == "alpha" or word == "glow" then
-        if #n ~= 1 then
-            problem(line, word .. " needs a number from 0 to 1.")
-            return false
-        end
-        local v = math.clamp(n[1], 0, 1)
-        if word == "alpha" then
-            t.alpha = v
-        else
-            t.glow = v
-        end
-    elseif word == "fullbright" then
-        if lower == "on" or lower == "1" or lower == "yes" or lower == "true" then
-            t.fullbright = true
-        elseif lower == "off" or lower == "0" or lower == "no" or lower == "false" then
-            t.fullbright = false
-        else
-            problem(line, "fullbright needs on or off.")
-            return false
-        end
-    elseif word == "light" then
-        if lower == "off" or lower == "0" then
-            t.light = { on = false, color = vector(1, 1, 1), intensity = 1, radius = 10, falloff = 0.75 }
-        elseif lower == "on" or lower == "1" then
-            t.light = { on = true, color = vector(1, 1, 1), intensity = 1, radius = 10, falloff = 0.75 }
-        elseif #n >= 3 then
-            t.light = {
-                on = true, color = colour(n),
-                intensity = math.clamp(n[4] or 1, 0, 1),
-                radius = math.clamp(n[5] or 10, 0.1, 20),
-                falloff = math.clamp(n[6] or 0.75, 0.01, 2),
-            }
-        else
-            problem(line, "light needs off, on, or a colour (and intensity, radius, falloff).")
-            return false
-        end
-    elseif word == "sound" then
-        if lower == "stop" then
-            t.sound = ""
-            return true
-        end
-        local name = value
-        local function known(s: string): boolean
-            return s ~= "" and (isKey(s) or ll.GetInventoryType(s) == INVENTORY_SOUND)
-        end
-        if not known(name) then
-            -- "<name> [<volume>] [loop]"
-            local rest, last = string.match(name, "^(.-)%s*(%S+)$")
-            if last and string.lower(last) == "loop" then
-                t.loop = true
-                name = trim(rest)
-            end
-            local before, vol = string.match(name, "^(.-)%s+([%d%.]+)$")
-            if before and tonumber(vol) and not known(name) then
-                t.volume = math.clamp(tonumber(vol) or 1, 0, 1)
-                name = trim(before)
-            end
-        end
-        if not known(name) then
-            problem(line, "sound \"" .. name .. "\" is not in the prim's contents (or not a UUID).")
-            return false
-        end
-        t.sound = name
-    else
-        problem(line, "unknown setting \"" .. setting .. "\" (texture, color, alpha, glow, fullbright, light, sound).")
-        return false
-    end
-    return true
-end
-
 local function addRef(line: number, name: string, toggle: boolean): boolean
     if name == "" then
         problem(line, "no option name.")
@@ -317,17 +181,140 @@ local function parseLine(data: string, line: number)
             problem(line, "OPTION " .. first .. ": no target prim (a prim name, * or root).")
             return
         end
-        local t = parseTarget(line, parts[2])
-        if t == nil then
+        -- the target: a prim name, * or root, and its faces
+        local text = parts[2]
+        local prim, faceText = string.match(text, "^(.-)%s*:%s*([%d%s,]+)$")
+        local faces = {}
+        if prim and #linksOf(trim(prim)) == 0 and #linksOf(trim(text)) > 0 then
+            prim = nil -- a prim name with a colon in it, such as "Clock 12:30"
+        end
+        if prim and prim ~= "" then
+            for f in string.gmatch(faceText or "", "%d+") do
+                local face = tonumber(f) or 0
+                if face > 7 then
+                    problem(line, "face " .. f .. " (faces are 0 to 7).")
+                    return
+                end
+                table.insert(faces, face)
+            end
+        else
+            prim = text
+        end
+        prim = trim(prim)
+        if prim == "" then
+            problem(line, "no target prim (a prim name, * or root).")
             return
         end
+        if #linksOf(prim) == 0 then
+            problem(line, "no prim named \"" .. prim .. "\".")
+            return
+        end
+        local t: Target = {
+            prim = prim, faces = faces,
+            texture = nil, color = nil, alpha = nil, glow = nil, fullbright = nil,
+            light = nil, sound = nil, volume = 1, loop = false,
+        }
         if #parts < 3 then
             problem(line, "OPTION " .. first .. ": no settings.")
             return
         end
         for i = 3, #parts do
-            if parts[i] ~= "" and not parseSetting(line, t, parts[i]) then
-                return
+            local setting = parts[i]
+            if setting ~= "" then
+                -- one "keyword value" setting into the target; a wrong one is a problem and drops the line
+                local word, value = string.match(setting, "^(%S+)%s*(.-)$")
+                word = string.lower(word or "")
+                value = trim(value)
+                local lower = string.lower(value)
+                -- every number in the value ("1 0.5 0", "<1, 0.5, 0>"); none if one is not a number
+                local n = {}
+                for token in string.gmatch(value, "[-+]?[%d%.]+") do
+                    local x = tonumber(token)
+                    if x == nil then
+                        n = {}
+                        break
+                    end
+                    table.insert(n, x)
+                end
+                if word == "texture" then
+                    if value == "" or not (isKey(value) or ll.GetInventoryType(value) == INVENTORY_TEXTURE) then
+                        problem(line, "texture \"" .. value .. "\" is not in the prim's contents (or not a UUID).")
+                        return
+                    end
+                    t.texture = value
+                elseif word == "color" or word == "colour" then
+                    if #n < 3 then
+                        problem(line, "color needs three numbers, for example color 1 0.5 0.")
+                        return
+                    end
+                    t.color = colour(n)
+                elseif word == "alpha" or word == "glow" then
+                    if #n ~= 1 then
+                        problem(line, word .. " needs a number from 0 to 1.")
+                        return
+                    end
+                    local v = math.clamp(n[1], 0, 1)
+                    if word == "alpha" then
+                        t.alpha = v
+                    else
+                        t.glow = v
+                    end
+                elseif word == "fullbright" then
+                    if lower == "on" or lower == "1" or lower == "yes" or lower == "true" then
+                        t.fullbright = true
+                    elseif lower == "off" or lower == "0" or lower == "no" or lower == "false" then
+                        t.fullbright = false
+                    else
+                        problem(line, "fullbright needs on or off.")
+                        return
+                    end
+                elseif word == "light" then
+                    if lower == "off" or lower == "0" then
+                        t.light = { on = false, color = vector(1, 1, 1), intensity = 1, radius = 10, falloff = 0.75 }
+                    elseif lower == "on" or lower == "1" then
+                        t.light = { on = true, color = vector(1, 1, 1), intensity = 1, radius = 10, falloff = 0.75 }
+                    elseif #n >= 3 then
+                        t.light = {
+                            on = true, color = colour(n),
+                            intensity = math.clamp(n[4] or 1, 0, 1),
+                            radius = math.clamp(n[5] or 10, 0.1, 20),
+                            falloff = math.clamp(n[6] or 0.75, 0.01, 2),
+                        }
+                    else
+                        problem(line, "light needs off, on, or a colour (and intensity, radius, falloff).")
+                        return
+                    end
+                elseif word == "sound" then
+                    if lower == "stop" then
+                        t.sound = ""
+                        continue
+                    end
+                    local name = value
+                    local function known(s: string): boolean
+                        return s ~= "" and (isKey(s) or ll.GetInventoryType(s) == INVENTORY_SOUND)
+                    end
+                    if not known(name) then
+                        -- "<name> [<volume>] [loop]"
+                        local front, last = string.match(name, "^(.-)%s*(%S+)$")
+                        if last and string.lower(last) == "loop" then
+                            t.loop = true
+                            name = trim(front)
+                        end
+                        local before, vol = string.match(name, "^(.-)%s+([%d%.]+)$")
+                        if before and tonumber(vol) and not known(name) then
+                            t.volume = math.clamp(tonumber(vol) or 1, 0, 1)
+                            name = trim(before)
+                        end
+                    end
+                    if not known(name) then
+                        problem(line, "sound \"" .. name .. "\" is not in the prim's contents (or not a UUID).")
+                        return
+                    end
+                    t.sound = name
+                else
+                    problem(line, "unknown setting \"" .. setting .. "\" (texture, color, alpha, glow, fullbright, light, sound).")
+                    return
+                end
             end
         end
         if OPTIONS[first] == nil then
@@ -399,135 +386,95 @@ local function parseLine(data: string, line: number)
     end
 end
 
--- after the last line: lines naming options that don't exist
-local function checkRefs()
-    for _, r in refs do
-        if OPTIONS[r.name] == nil and not (r.toggle and TOGGLES[r.name]) then
-            if TOGGLES[r.name] then
-                problem(r.line, "\"" .. r.name .. "\" is a TOGGLE; only BUTTON lines and 90250 can use it.")
-            else
-                problem(r.line, "no OPTION named \"" .. r.name .. "\".")
-            end
-        end
-    end
-    refs = {}
-end
-
 local hadProblems = false
-
-local function report()
-    if #problems == 0 then
-        return
-    end
-    hadProblems = true
-    print(SCRIPT .. ": " .. tostring(#problems) .. " problem(s) in the notecard \"" .. CARD .. "\":")
-    for i, p in problems do
-        if i > MAX_PROBLEMS then
-            print("... and " .. tostring(#problems - MAX_PROBLEMS) .. " more.")
-            break
-        end
-        print(p)
-    end
-end
 
 --------------------------------------------------------------------------
 -- applying options
 --------------------------------------------------------------------------
-
--- the PRIM_* rules of an option that never change (built once until the links change)
-local function staticRules(name: string): {any}
-    local rules = ruleCache[name]
-    if rules then
-        return rules
-    end
-    rules = {}
-    local targets: {Target} = OPTIONS[name] or {}
-    for _, t in targets do
-        local faces = if #t.faces == 0 then ALL_FACES else t.faces
-        for _, link in linksOf(t.prim) do
-            local start = #rules
-            table.insert(rules, PRIM_LINK_TARGET)
-            table.insert(rules, link)
-            for _, face in faces do
-                if t.color and t.alpha then
-                    table.move({ PRIM_COLOR, face, t.color, t.alpha }, 1, 4, #rules + 1, rules)
-                end
-                if t.glow then
-                    table.move({ PRIM_GLOW, face, t.glow }, 1, 3, #rules + 1, rules)
-                end
-                if t.fullbright ~= nil then
-                    table.move({ PRIM_FULLBRIGHT, face, t.fullbright }, 1, 3, #rules + 1, rules)
-                end
-            end
-            local l = t.light
-            if l then
-                table.move({ PRIM_POINT_LIGHT, l.on, l.color, l.intensity, l.radius, l.falloff }, 1, 6, #rules + 1, rules)
-            end
-            if #rules == start + 2 then -- nothing for this prim
-                table.remove(rules)
-                table.remove(rules)
-            end
-        end
-    end
-    ruleCache[name] = rules
-    return rules
-end
-
--- the settings that depend on the prim (texture repeats, colour without alpha...), and sounds
-local function applyDynamic(t: Target, fromPose: boolean)
-    local faces = if #t.faces == 0 then ALL_FACES else t.faces
-    for _, link in linksOf(t.prim) do
-        local tex = t.texture
-        if tex then
-            local rules = {}
-            for _, face in faces do
-                -- keep each face's repeats, offsets and rotation
-                local cur = ll.GetLinkPrimitiveParams(link, { PRIM_TEXTURE, face })
-                local f = if face == ALL_SIDES then 0 else face
-                for i = 1, #cur - 3, 4 do
-                    table.move({ PRIM_TEXTURE, f, tex, cur[i + 1], cur[i + 2], cur[i + 3] }, 1, 6, #rules + 1, rules)
-                    f += 1
-                end
-            end
-            if #rules > 0 then
-                ll.SetLinkPrimitiveParamsFast(link, rules)
-            end
-        end
-        if (t.color == nil) ~= (t.alpha == nil) then
-            for _, face in faces do
-                if t.color then
-                    ll.SetLinkColor(link, t.color, face)
-                elseif t.alpha then
-                    ll.SetLinkAlpha(link, t.alpha, face)
-                end
-            end
-        end
-        local sound = t.sound
-        if sound == "" then
-            ll.LinkStopSound(link)
-            soundOn[link] = nil
-        elseif sound then
-            local sig = sound .. "|" .. tostring(t.volume)
-            -- a pose line doesn't restart the loop it already plays (SYNC poses send one 90045 per sitter)
-            if not (fromPose and t.loop and soundOn[link] == sig) then
-                ll.LinkPlaySound(link, sound, t.volume, if t.loop then SOUND_LOOP else SOUND_PLAY)
-                soundOn[link] = if t.loop then sig else nil
-            end
-        end
-    end
-end
 
 local function applyOption(name: string, fromPose: boolean)
     local targets = OPTIONS[name]
     if targets == nil then
         return
     end
-    local rules = staticRules(name)
+    -- the PRIM_* rules of an option that never change (built once until the links change)
+    local rules = ruleCache[name]
+    if not rules then
+        rules = {}
+        for _, t in targets do
+            local faces = if #t.faces == 0 then ALL_FACES else t.faces
+            for _, link in linksOf(t.prim) do
+                local start = #rules
+                table.insert(rules, PRIM_LINK_TARGET)
+                table.insert(rules, link)
+                for _, face in faces do
+                    if t.color and t.alpha then
+                        table.move({ PRIM_COLOR, face, t.color, t.alpha }, 1, 4, #rules + 1, rules)
+                    end
+                    if t.glow then
+                        table.move({ PRIM_GLOW, face, t.glow }, 1, 3, #rules + 1, rules)
+                    end
+                    if t.fullbright ~= nil then
+                        table.move({ PRIM_FULLBRIGHT, face, t.fullbright }, 1, 3, #rules + 1, rules)
+                    end
+                end
+                local l = t.light
+                if l then
+                    table.move({ PRIM_POINT_LIGHT, l.on, l.color, l.intensity, l.radius, l.falloff }, 1, 6, #rules + 1, rules)
+                end
+                if #rules == start + 2 then -- nothing for this prim
+                    table.remove(rules)
+                    table.remove(rules)
+                end
+            end
+        end
+        ruleCache[name] = rules
+    end
     if #rules > 0 then
         ll.SetLinkPrimitiveParamsFast(LINK_THIS, rules)
     end
+    -- the settings that depend on the prim (texture repeats, colour without alpha...), and sounds
     for _, t in targets do
-        applyDynamic(t, fromPose)
+        local faces = if #t.faces == 0 then ALL_FACES else t.faces
+        for _, link in linksOf(t.prim) do
+            local tex = t.texture
+            if tex then
+                local trules = {}
+                for _, face in faces do
+                    -- keep each face's repeats, offsets and rotation
+                    local cur = ll.GetLinkPrimitiveParams(link, { PRIM_TEXTURE, face })
+                    local f = if face == ALL_SIDES then 0 else face
+                    for i = 1, #cur - 3, 4 do
+                        table.move({ PRIM_TEXTURE, f, tex, cur[i + 1], cur[i + 2], cur[i + 3] }, 1, 6, #trules + 1, trules)
+                        f += 1
+                    end
+                end
+                if #trules > 0 then
+                    ll.SetLinkPrimitiveParamsFast(link, trules)
+                end
+            end
+            if (t.color == nil) ~= (t.alpha == nil) then
+                for _, face in faces do
+                    if t.color then
+                        ll.SetLinkColor(link, t.color, face)
+                    elseif t.alpha then
+                        ll.SetLinkAlpha(link, t.alpha, face)
+                    end
+                end
+            end
+            local sound = t.sound
+            if sound == "" then
+                ll.LinkStopSound(link)
+                soundOn[link] = nil
+            elseif sound then
+                local sig = sound .. "|" .. tostring(t.volume)
+                -- a pose line doesn't restart the loop it already plays (SYNC poses send one 90045 per sitter)
+                if not (fromPose and t.loop and soundOn[link] == sig) then
+                    ll.LinkPlaySound(link, sound, t.volume, if t.loop then SOUND_LOOP else SOUND_PLAY)
+                    soundOn[link] = if t.loop then sig else nil
+                end
+            end
+        end
     end
     -- toggles go on from the option applied last
     for toggle, list in TOGGLES do
@@ -550,17 +497,6 @@ local function applyName(name: string)
     end
 end
 
-local function posePlayed(msg: string)
-    local data = ll.ParseStringKeepNulls(msg, { "|" }, {})
-    local sitter = tostring(tonumber(data[1]) or 0)
-    local pose = data[2] or ""
-    local list: {string} = POSES[pose .. "|" .. sitter] or POSES[pose .. "|*"]
-        or POSES["*|" .. sitter] or POSES["*|*"] or {}
-    for _, name in list do
-        applyOption(name, true)
-    end
-end
-
 --------------------------------------------------------------------------
 -- events
 --------------------------------------------------------------------------
@@ -572,7 +508,16 @@ LLEvents:on("link_message", function(_sender: number, num: number, msg: string, 
         return
     end
     if num == 90045 then
-        posePlayed(msg)
+        local data = ll.ParseStringKeepNulls(msg, { "|" }, {})
+        local sitter = tostring(tonumber(data[1]) or 0)
+        local pose = data[2] or ""
+        local list = POSES[pose .. "|" .. sitter] or POSES[pose .. "|*"]
+            or POSES["*|" .. sitter] or POSES["*|*"]
+        if list then
+            for _, name in list do
+                applyOption(name, true)
+            end
+        end
     elseif num == 90250 then
         applyName(trim(msg))
     end
@@ -609,13 +554,6 @@ end)
 --------------------------------------------------------------------------
 -- start: read the notecard (fast reader, dataserver when not cached)
 --------------------------------------------------------------------------
-local function finished()
-    checkRefs()
-    report()
-    problems = {}
-    loaded = true
-end
-
 if card_sig == "" then
     print(SCRIPT .. ": no \"" .. CARD .. "\" notecard in this prim, nothing to do.")
 else
@@ -623,11 +561,32 @@ else
     local query: uuid? = nil
     local handler: any = nil
     local function done()
-        if handler then
-            LLEvents:off("dataserver", handler)
-            handler = nil
+        LLEvents:off("dataserver", handler) -- (set before the first line is read)
+        -- after the last line: lines naming options that don't exist
+        for _, r in refs do
+            if OPTIONS[r.name] == nil and not (r.toggle and TOGGLES[r.name]) then
+                if TOGGLES[r.name] then
+                    problem(r.line, "\"" .. r.name .. "\" is a TOGGLE; only BUTTON lines and 90250 can use it.")
+                else
+                    problem(r.line, "no OPTION named \"" .. r.name .. "\".")
+                end
+            end
         end
-        finished()
+        refs = {}
+        -- report the problems
+        if #problems > 0 then
+            hadProblems = true
+            print(SCRIPT .. ": " .. tostring(#problems) .. " problem(s) in the notecard \"" .. CARD .. "\":")
+            for i, p in problems do
+                if i > MAX_PROBLEMS then
+                    print("... and " .. tostring(#problems - MAX_PROBLEMS) .. " more.")
+                    break
+                end
+                print(p)
+            end
+        end
+        problems = {}
+        loaded = true
     end
     local function pump()
         while true do

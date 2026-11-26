@@ -50,7 +50,10 @@
     - LockMeister: only the prims the sitter's chains use are cleared; a ring
       prim taken by another sitter is not cleared by the first one.
     - With PROPS, rings of the sitter's own prop are used first, then any
-      prop, then linked prims; DEREZ forgets a prop's rings.
+      prop, then linked prims; DEREZ forgets a prop's rings, and the cuffs that
+      used them are linked again to the next ring found (another prop or a
+      linked prim), or unlinked when there is none. (Before, a pose without the
+      prop but with the same chain left the cuff on the removed prop's ring.)
   Do not use [LS]chains together with [LS]LockGuard / [LS]LockMeister for the
   same cuffs (it warns the owner when they are in the same prim).
 
@@ -135,43 +138,41 @@ end
 --------------------------------------------------------------------------
 -- ring prims
 --------------------------------------------------------------------------
-type Scan = { names: {string}, links: {number} }
-
--- the prims of the linkset (not the sitting avatars), lowest link first
-local function scanPrims(): Scan
-    local scan: Scan = { names = {}, links = {} }
+-- the prims of the linkset (not the sitting avatars), lowest link first: names, link numbers
+local function scanPrims(): ({string}, {number})
+    local names: {string}, links: {number} = {}, {}
     local count = ll.GetObjectPrimCount(ll.GetKey())
     local first = if count > 1 then 1 else 0
     local last = if count > 1 then count else 0
     for link = first, last do
         -- FIX (as in [LS]LockGuard): sitting avatars are never ring prims
         if ll.GetAgentSize(ll.GetLinkKey(link)) == ZERO_VECTOR then
-            table.insert(scan.names, ll.GetLinkName(link))
-            table.insert(scan.links, link)
+            table.insert(names, ll.GetLinkName(link))
+            table.insert(links, link)
         end
     end
-    return scan
+    return names, links
 end
 
 -- link number of a ring: exact name first, else the first name that contains it
-local function findRing(scan: Scan, name: string): number?
+local function findRing(names: {string}, links: {number}, name: string): number?
     if name == "" then
         return nil
     end
-    local i = table.find(scan.names, name)
+    local i = table.find(names, name)
     if i then
-        return scan.links[i]
+        return links[i]
     end
-    for j, n in scan.names do
+    for j, n in names do
         if string.find(n, name, 1, true) then
-            return scan.links[j]
+            return links[j]
         end
     end
     return nil
 end
 
 -- key of a LockGuard ring for a sitter: own prop, any prop (PROPS 1), then linked prims
-local function lgRing(scan: Scan, sc: number, name: string): string?
+local function lgRing(names: {string}, links: {number}, sc: number, name: string): string?
     if props_mode then
         for _, p in props do
             local key = p.rings[name]
@@ -186,7 +187,7 @@ local function lgRing(scan: Scan, sc: number, name: string): string?
             end
         end
     end
-    local link = findRing(scan, name)
+    local link = findRing(names, links, name)
     if link then
         return tostring(ll.GetLinkKey(link))
     end
@@ -211,10 +212,10 @@ local function lgChain(seat: Seat, want: {string})
         end
     end
     if #want > 0 then
-        local scan = scanPrims()
+        local names, links = scanPrims()
         local params = if lg_params ~= "" then " " .. lg_params else ""
         for i = 1, #want, 2 do
-            local key = lgRing(scan, seat.sc, want[i + 1] or "")
+            local key = lgRing(names, links, seat.sc, want[i + 1] or "")
             if key then
                 ll.Whisper(LOCKGUARD_CHANNEL, "lockguard " .. seat.avatar .. " " .. want[i] .. " link " .. key .. params)
             end
@@ -288,40 +289,6 @@ local function lmClear(seat: Seat)
     lmCheckIdle()
 end
 
-local function lmChain(seat: Seat, want: {string})
-    lmClear(seat)
-    if #want == 0 then
-        return
-    end
-    local scan = scanPrims()
-    for i = 1, #want, 2 do
-        local link = findRing(scan, want[i + 1] or "")
-        if link then
-            -- one chain per ring prim: the newest pose takes it from another sitter
-            for _, other in seats do
-                if other ~= seat then
-                    for j = #other.lm, 1, -1 do
-                        if other.lm[j].link == link then
-                            ll.LinkParticleSystem(link, {})
-                            table.remove(other.lm, j)
-                        end
-                    end
-                end
-            end
-            table.insert(seat.lm, { link = link, lmcode = want[i], state = 0 })
-            ll.RegionSayTo(K(seat.avatar), LM_CHANNEL, seat.avatar .. want[i])
-        end
-    end
-    if #seat.lm > 0 then
-        if not lm_handle then
-            lm_handle = ll.Listen(LM_CHANNEL, "", NULL_KEY, "")
-        end
-        lmExtendTimeout()
-    else
-        lmCheckIdle()
-    end
-end
-
 local function lmFind(seat: Seat, lmcode: string): Emitter?
     for _, e in seat.lm do
         if e.lmcode == lmcode then
@@ -331,59 +298,9 @@ local function lmFind(seat: Seat, lmcode: string): Emitter?
     return nil
 end
 
-local function lmListen(id: uuid, msg: string)
-    local owner = tostring(ll.GetOwnerKey(id))
-    local seat: Seat? = nil
-    for _, s in seats do
-        if s.avatar == owner and #s.lm > 0 then -- the attachment belongs to a chained sitter
-            seat = s
-            break
-        end
-    end
-    if not seat then
-        return
-    end
-    local avatar = seat.avatar
-    if ll.GetSubString(msg, 1, 36) ~= avatar then -- the target key must be that sitter
-        return
-    end
-    if ll.GetSubString(msg, -3, -1) == " ok" then
-        -- LMV1: request AVATAR_UUIDlmcode, reply AVATAR_UUIDlmcode ok
-        local lmcode = ll.GetSubString(msg, 37, -4)
-        local e = lmFind(seat, lmcode)
-        if not e or e.state ~= 0 then
-            return
-        end
-        lmDraw(id, e.link)
-        e.state = 1
-        -- ask for a (possible) LMV2 point and give the cuffs more time
-        ll.RegionSayTo(id, LM_CHANNEL, avatar .. "|LMV2|RequestPoint|" .. lmcode)
-        lmExtendTimeout()
-    else
-        -- LMV2: request AVATAR_UUID|LMV2|RequestPoint|lmcode, reply AVATAR_UUID|LMV2|ReplyPoint|lmcode|TARGET_UUID
-        local c = ll.ParseString2List(msg, {"|"}, {})
-        if c[1] ~= avatar or c[2] ~= "LMV2" or c[3] ~= "ReplyPoint" then
-            return
-        end
-        local e = lmFind(seat, c[4] or "")
-        if not e or e.state == 2 or not isKey(c[5]) then
-            return
-        end
-        lmDraw(K(c[5]), e.link)
-        e.state = 2
-        lmExtendTimeout()
-        lmCheckIdle()
-    end
-end
-
 --------------------------------------------------------------------------
 -- chaining a sitter
 --------------------------------------------------------------------------
-local function chainFor(pose: string, sc: number): Chain?
-    local s = tostring(sc)
-    return CHAINS[pose .. "|" .. s] or CHAINS[pose .. "|*"] or CHAINS["*|" .. s] or CHAINS["*|*"]
-end
-
 local function unchain(seat: Seat)
     lgChain(seat, {})
     lmClear(seat)
@@ -391,10 +308,46 @@ end
 
 -- chain (or unchain) a sitter for their current pose and on/off state
 local function apply(seat: Seat)
-    local c = if ready and not off[seat.avatar] then chainFor(seat.pose, seat.sc) else nil
+    local c: Chain? = nil
+    if ready and not off[seat.avatar] then
+        local sc, pose = tostring(seat.sc), seat.pose
+        c = CHAINS[pose .. "|" .. sc] or CHAINS[pose .. "|*"] or CHAINS["*|" .. sc] or CHAINS["*|*"]
+    end
     if c and c.lm then
         lgChain(seat, {})
-        lmChain(seat, c.links)
+        -- LockMeister
+        local want = c.links
+        lmClear(seat)
+        if #want == 0 then
+            return
+        end
+        local names, links = scanPrims()
+        for i = 1, #want, 2 do
+            local link = findRing(names, links, want[i + 1] or "")
+            if link then
+                -- one chain per ring prim: the newest pose takes it from another sitter
+                for _, other in seats do
+                    if other ~= seat then
+                        for j = #other.lm, 1, -1 do
+                            if other.lm[j].link == link then
+                                ll.LinkParticleSystem(link, {})
+                                table.remove(other.lm, j)
+                            end
+                        end
+                    end
+                end
+                table.insert(seat.lm, { link = link, lmcode = want[i], state = 0 })
+                ll.RegionSayTo(K(seat.avatar), LM_CHANNEL, seat.avatar .. want[i])
+            end
+        end
+        if #seat.lm > 0 then
+            if not lm_handle then
+                lm_handle = ll.Listen(LM_CHANNEL, "", NULL_KEY, "")
+            end
+            lmExtendTimeout()
+        else
+            lmCheckIdle()
+        end
     else
         lmClear(seat)
         lgChain(seat, if c then c.links else {})
@@ -409,41 +362,6 @@ local function dropSeat(sc: number)
     end
 end
 
--- 90240 / 90241 / 90242 and TOGGLE numbers: action 1 on, 0 off, 2 toggle
-local function onOff(action: number, id: string)
-    local parts = string.split(id, "|")
-    local target = parts[#parts] or "" -- "controller|sitter" (BUTTON): the sitter
-    local all = seatList()
-    local list: {Seat} = {}
-    for _, s in all do
-        if s.avatar == target then
-            table.insert(list, s)
-        end
-    end
-    if #list == 0 then
-        list = all -- not a chained sitter: every sitter
-    end
-    local turn_off = action == 0
-    if action == 2 then
-        turn_off = false
-        for _, s in list do
-            if not off[s.avatar] then
-                turn_off = true -- toggle: off if any of them is on
-            end
-        end
-    end
-    for _, s in list do
-        if (off[s.avatar] == true) ~= turn_off then
-            if turn_off then
-                off[s.avatar] = true
-            else
-                off[s.avatar] = nil
-            end
-            apply(s)
-        end
-    end
-end
-
 --------------------------------------------------------------------------
 -- props (PROPS 1): rings reported by [LS]LockGuard-object
 --------------------------------------------------------------------------
@@ -455,158 +373,11 @@ local function closePropListen(prop_key: string)
     end
 end
 
-local function onProp(msg: string)
-    local data = ll.ParseStringKeepNulls(msg, {"|"}, {})
-    local event = data[1] or ""
-    local prop_key = data[6] or ""
-    if not isKey(prop_key) then
-        return
-    end
-    if event == "REZ" then
-        closePropListen(prop_key)
-        props[prop_key] = { sitter = int(data[2]), rings = {} }
-        local h = ll.Listen(COMM_CHANNEL, data[4] or "", K(prop_key), "")
-        prop_listens[prop_key] = h
-        LLTimers:once(PROP_TIMEOUT, function()
-            if prop_listens[prop_key] == h then
-                closePropListen(prop_key)
-            end
-        end)
-        ll.RegionSayTo(K(prop_key), COMM_CHANNEL, "INFORM")
-    elseif event == "DEREZ" then
-        closePropListen(prop_key)
-        props[prop_key] = nil
-    end
-end
-
-local function onAttachPoints(id: uuid, msg: string)
-    local prop_key = tostring(id)
-    local data = ll.ParseString2List(msg, {"|"}, {})
-    local p = props[prop_key]
-    if data[1] ~= "ATTACHPOINTS" or not p then
-        return
-    end
-    closePropListen(prop_key)
-    for i = 2, #data - 1, 2 do
-        if p.rings[data[i]] == nil then
-            p.rings[data[i]] = data[i + 1]
-        end
-    end
-    -- link the cuffs waiting for these rings
-    for _, s in seatList() do
-        if #s.lg > 0 then
-            lgChain(s, s.lg)
-        end
-    end
-end
-
 --------------------------------------------------------------------------
 -- notecard
 --------------------------------------------------------------------------
 local function problem(line: number, text: string)
     table.insert(problems, { line = line, text = text })
-end
-
-local function report()
-    if #problems == 0 then
-        return
-    end
-    table.sort(problems, function(a, b)
-        return a.line < b.line
-    end)
-    local out = { ll.GetScriptName() .. ": please check \"" .. CARD .. "\":" }
-    for i, p in problems do
-        if i > MAX_REPORT then
-            table.insert(out, "... and " .. tostring(#problems - MAX_REPORT) .. " more.")
-            break
-        end
-        table.insert(out, if p.line > 0 then "line " .. tostring(p.line) .. ": " .. p.text else p.text)
-    end
-    print(table.concat(out, "\n"))
-end
-
--- Fast notecard reader (as in [LS]Xcite!); onLine returns true to stop reading.
-local function readNotecard(name: string, onLine: (string, number) -> boolean, onDone: () -> ())
-    local lineNo = 1
-    local query: uuid? = nil
-    local handler: any = nil
-    local function finish()
-        if handler then
-            LLEvents:off("dataserver", handler)
-            handler = nil
-        end
-        onDone()
-    end
-    local function pump()
-        while true do
-            local data = ll.GetNotecardLineSync(name, lineNo)
-            if data == NAK then
-                query = ll.GetNotecardLine(name, lineNo)
-                return
-            elseif data == EOF then
-                finish()
-                return
-            end
-            if onLine(data, lineNo) then
-                finish()
-                return
-            end
-            lineNo += 1
-        end
-    end
-    handler = LLEvents:on("dataserver", function(qid: uuid, data: string)
-        if qid ~= query then
-            return
-        end
-        query = nil
-        if data == EOF then
-            finish()
-            return
-        end
-        if onLine(data, lineNo) then
-            finish()
-            return
-        end
-        lineNo += 1
-        pump()
-    end)
-    pump()
-end
-
-local function number(s: string?): number?
-    return tonumber(trim(s))
-end
-
-local function parseLockMeister(params: string, n: number)
-    local t = ll.ParseString2List(params, {" "}, {})
-    local i = 1
-    while i <= #t do
-        local word = ll.ToLower(t[i])
-        local a, b, c = number(t[i + 1]), number(t[i + 2]), number(t[i + 3])
-        if word == "size" and a and b then
-            lm_size = vector(a, b, 0)
-            i += 3
-        elseif word == "color" and a and b and c then
-            lm_color = vector(a, b, c)
-            i += 4
-        elseif word == "life" and a then
-            lm_life = a
-            i += 2
-        elseif word == "gravity" and a then
-            lm_gravity = a
-            i += 2
-        elseif word == "texture" and t[i + 1] then
-            lm_texture = t[i + 1]
-            i += 2
-        else
-            problem(n, "STYLE lockmeister: \"" .. t[i] .. "\" is not size x y, life s, gravity g, color r g b or texture t (rest of the line ignored)")
-            return
-        end
-    end
-end
-
-local function isLinkNumber(s: string): boolean
-    return string.match(s, "^%-?%d+$") ~= nil
 end
 
 local function parseLine(data: string, n: number)
@@ -630,7 +401,31 @@ local function parseLine(data: string, n: number)
         if protocol == "lockguard" then
             lg_params = parts[2] or ""
         elseif protocol == "lockmeister" then
-            parseLockMeister(parts[2] or "", n)
+            local t = ll.ParseString2List(parts[2] or "", {" "}, {})
+            local i = 1
+            while i <= #t do
+                local word = ll.ToLower(t[i])
+                local a, b, c = tonumber(trim(t[i + 1])), tonumber(trim(t[i + 2])), tonumber(trim(t[i + 3]))
+                if word == "size" and a and b then
+                    lm_size = vector(a, b, 0)
+                    i += 3
+                elseif word == "color" and a and b and c then
+                    lm_color = vector(a, b, c)
+                    i += 4
+                elseif word == "life" and a then
+                    lm_life = a
+                    i += 2
+                elseif word == "gravity" and a then
+                    lm_gravity = a
+                    i += 2
+                elseif word == "texture" and t[i + 1] then
+                    lm_texture = t[i + 1]
+                    i += 2
+                else
+                    problem(n, "STYLE lockmeister: \"" .. t[i] .. "\" is not size x y, life s, gravity g, color r g b or texture t (rest of the line ignored)")
+                    break
+                end
+            end
         else
             problem(n, "STYLE must be lockguard or lockmeister")
             return
@@ -687,7 +482,7 @@ local function parseLine(data: string, n: number)
             local v = parts[i] or ""
             if v ~= "" then
                 local num = int(v)
-                if not isLinkNumber(v) or (num >= 90000 and num <= 90500) then
+                if not string.match(v, "^%-?%d+$") or (num >= 90000 and num <= 90500) then
                     problem(n, "TOGGLE: \"" .. v .. "\" is not a link number outside 90000-90500 (90240/90241/90242 work without TOGGLE)")
                     return
                 end
@@ -708,31 +503,6 @@ local function parseLine(data: string, n: number)
         props_mode = int(parts[1]) ~= 0
     else
         problem(n, "unknown command \"" .. command .. "\" (STYLE, CHAIN, TOGGLE or PROPS)")
-    end
-end
-
--- after reading: rings that no prim has, LockMeister rings used twice, other chain scripts
-local function checkSettings()
-    local scan = scanPrims()
-    local missing: {[string]: boolean} = {}
-    for _, c in CHAIN_ORDER do
-        local used: {[string]: boolean} = {}
-        for i = 2, #c.links, 2 do
-            local ring = c.links[i]
-            if (c.lm or not props_mode) and not missing[ring] and not findRing(scan, ring) then
-                missing[ring] = true
-                problem(c.line, "no prim named \"" .. ring .. "\" in the linkset" .. (if c.lm then "" else " (rings in props need PROPS 1)"))
-            end
-            if c.lm and used[ring] then
-                problem(c.line, "LockMeister draws one chain per ring prim; \"" .. ring .. "\" is used twice")
-            end
-            used[ring] = true
-        end
-    end
-    for _, name in { "[LS]LockGuard", "[LS]LockMeister", "[AV]LockGuard", "[AV]LockMeister" } do
-        if ll.GetInventoryType(name) == INVENTORY_SCRIPT then
-            problem(0, "\"" .. name .. "\" is in this prim too: use it or [LS]chains for the same cuffs, not both.")
-        end
     end
 end
 
@@ -768,23 +538,85 @@ local function load()
         print(ll.GetScriptName() .. ": no \"" .. CARD .. "\" notecard, so no chains (see docs/luasitter/chains.md).")
         return
     end
-    readNotecard(CARD, function(data: string, n: number): boolean
+    -- Fast notecard reader (as in [LS]Xcite!), stopped when a newer load starts
+    local lineNo = 1
+    local query: uuid? = nil
+    local handler: any = nil
+    local function finish()
+        LLEvents:off("dataserver", handler) -- (set before the first line is read)
         if my_load ~= load_id then
-            return true -- a newer load started
+            return -- a newer load started
         end
-        parseLine(data, n)
-        return false
-    end, function()
-        if my_load ~= load_id then
-            return
+        -- after reading: rings that no prim has, LockMeister rings used twice, other chain scripts
+        local names, links = scanPrims()
+        local missing: {[string]: boolean} = {}
+        for _, c in CHAIN_ORDER do
+            local used: {[string]: boolean} = {}
+            for i = 2, #c.links, 2 do
+                local ring = c.links[i]
+                if (c.lm or not props_mode) and not missing[ring] and not findRing(names, links, ring) then
+                    missing[ring] = true
+                    problem(c.line, "no prim named \"" .. ring .. "\" in the linkset" .. (if c.lm then "" else " (rings in props need PROPS 1)"))
+                end
+                if c.lm and used[ring] then
+                    problem(c.line, "LockMeister draws one chain per ring prim; \"" .. ring .. "\" is used twice")
+                end
+                used[ring] = true
+            end
         end
-        checkSettings()
-        report()
+        for _, name in { "[LS]LockGuard", "[LS]LockMeister", "[AV]LockGuard", "[AV]LockMeister" } do
+            if ll.GetInventoryType(name) == INVENTORY_SCRIPT then
+                problem(0, "\"" .. name .. "\" is in this prim too: use it or [LS]chains for the same cuffs, not both.")
+            end
+        end
+        -- report the problems
+        if #problems > 0 then
+            table.sort(problems, function(a, b)
+                return a.line < b.line
+            end)
+            local out = { ll.GetScriptName() .. ": please check \"" .. CARD .. "\":" }
+            for i, p in problems do
+                if i > MAX_REPORT then
+                    table.insert(out, "... and " .. tostring(#problems - MAX_REPORT) .. " more.")
+                    break
+                end
+                table.insert(out, if p.line > 0 then "line " .. tostring(p.line) .. ": " .. p.text else p.text)
+            end
+            print(table.concat(out, "\n"))
+        end
         ready = true
         for _, s in seatList() do
             apply(s)
         end
+    end
+    local function pump()
+        while true do
+            local data = ll.GetNotecardLineSync(CARD, lineNo)
+            if data == NAK then
+                query = ll.GetNotecardLine(CARD, lineNo)
+                return
+            elseif data == EOF or my_load ~= load_id then
+                finish()
+                return
+            end
+            parseLine(data, lineNo)
+            lineNo += 1
+        end
+    end
+    handler = LLEvents:on("dataserver", function(qid: uuid, data: string)
+        if qid ~= query then
+            return
+        end
+        query = nil
+        if data == EOF or my_load ~= load_id then
+            finish()
+            return
+        end
+        parseLine(data, lineNo)
+        lineNo += 1
+        pump()
     end)
+    pump()
 end
 
 --------------------------------------------------------------------------
@@ -793,10 +625,43 @@ end
 LLEvents:on("link_message", function(sender: number, num: number, msg: string, id: string)
     local action = TOGGLES[num]
     if action then -- on / off from any prim
-        onOff(action, id)
+        -- 90240 / 90241 / 90242 and TOGGLE numbers: action 1 on, 0 off, 2 toggle
+        local parts = string.split(id, "|")
+        local target = parts[#parts] or "" -- "controller|sitter" (BUTTON): the sitter
+        local all = seatList()
+        local list: {Seat} = {}
+        for _, s in all do
+            if s.avatar == target then
+                table.insert(list, s)
+            end
+        end
+        if #list == 0 then
+            list = all -- not a chained sitter: every sitter
+        end
+        local turn_off = action == 0
+        if action == 2 then
+            turn_off = false
+            for _, s in list do
+                if not off[s.avatar] then
+                    turn_off = true -- toggle: off if any of them is on
+                end
+            end
+        end
+        for _, s in list do
+            if (off[s.avatar] == true) ~= turn_off then
+                if turn_off then
+                    off[s.avatar] = true
+                else
+                    off[s.avatar] = nil
+                end
+                apply(s)
+            end
+        end
         return
     end
-    if sender ~= ll.GetLinkNumber() then -- sitter messages only from the [LS]sit prim
+    -- sitter messages only from the [LS]sit prim (the cheap number test first)
+    if (num ~= 90045 and num ~= 90065 and num ~= 90030 and num ~= 90032 and num ~= 90500)
+        or sender ~= ll.GetLinkNumber() then
         return
     end
     if num == 90045 then -- pose played
@@ -839,15 +704,117 @@ LLEvents:on("link_message", function(sender: number, num: number, msg: string, i
         dropSeat(int(msg))
         dropSeat(int(id))
     elseif num == 90500 and props_mode then
-        onProp(msg)
+        local data = ll.ParseStringKeepNulls(msg, {"|"}, {})
+        local event = data[1] or ""
+        local prop_key = data[6] or ""
+        if not isKey(prop_key) then
+            return
+        end
+        if event == "REZ" then
+            closePropListen(prop_key)
+            props[prop_key] = { sitter = int(data[2]), rings = {} }
+            local h = ll.Listen(COMM_CHANNEL, data[4] or "", K(prop_key), "")
+            prop_listens[prop_key] = h
+            LLTimers:once(PROP_TIMEOUT, function()
+                if prop_listens[prop_key] == h then
+                    closePropListen(prop_key)
+                end
+            end)
+            ll.RegionSayTo(K(prop_key), COMM_CHANNEL, "INFORM")
+        elseif event == "DEREZ" then
+            closePropListen(prop_key)
+            local gone = props[prop_key]
+            props[prop_key] = nil
+            if gone then
+                -- the cuffs chained to this prop's rings: link them to the next ring
+                -- found (another prop, a linked prim), or unlink them
+                local names: {string}?, links: {number}? = nil, nil
+                local params = if lg_params ~= "" then " " .. lg_params else ""
+                for _, seat in seatList() do
+                    for i = 1, #seat.lg, 2 do
+                        local ring = seat.lg[i + 1] or ""
+                        if gone.rings[ring] then
+                            if not names then
+                                names, links = scanPrims()
+                            end
+                            local key = lgRing(names :: {string}, links :: {number}, seat.sc, ring)
+                            if key then
+                                ll.Whisper(LOCKGUARD_CHANNEL, "lockguard " .. seat.avatar .. " " .. seat.lg[i] .. " link " .. key .. params)
+                            else
+                                ll.Whisper(LOCKGUARD_CHANNEL, "lockguard " .. seat.avatar .. " " .. seat.lg[i] .. " unlink")
+                            end
+                        end
+                    end
+                end
+            end
+        end
     end
 end)
 
 LLEvents:on("listen", function(channel: number, _name: string, id: uuid, msg: string)
     if channel == LM_CHANNEL then
-        lmListen(id, msg)
+        local owner = tostring(ll.GetOwnerKey(id))
+        local seat: Seat? = nil
+        for _, s in seats do
+            if s.avatar == owner and #s.lm > 0 then -- the attachment belongs to a chained sitter
+                seat = s
+                break
+            end
+        end
+        if not seat then
+            return
+        end
+        local avatar = seat.avatar
+        if ll.GetSubString(msg, 1, 36) ~= avatar then -- the target key must be that sitter
+            return
+        end
+        if ll.GetSubString(msg, -3, -1) == " ok" then
+            -- LMV1: request AVATAR_UUIDlmcode, reply AVATAR_UUIDlmcode ok
+            local lmcode = ll.GetSubString(msg, 37, -4)
+            local e = lmFind(seat, lmcode)
+            if not e or e.state ~= 0 then
+                return
+            end
+            lmDraw(id, e.link)
+            e.state = 1
+            -- ask for a (possible) LMV2 point and give the cuffs more time
+            ll.RegionSayTo(id, LM_CHANNEL, avatar .. "|LMV2|RequestPoint|" .. lmcode)
+            lmExtendTimeout()
+        else
+            -- LMV2: request AVATAR_UUID|LMV2|RequestPoint|lmcode, reply AVATAR_UUID|LMV2|ReplyPoint|lmcode|TARGET_UUID
+            local c = ll.ParseString2List(msg, {"|"}, {})
+            if c[1] ~= avatar or c[2] ~= "LMV2" or c[3] ~= "ReplyPoint" then
+                return
+            end
+            local e = lmFind(seat, c[4] or "")
+            if not e or e.state == 2 or not isKey(c[5]) then
+                return
+            end
+            lmDraw(K(c[5]), e.link)
+            e.state = 2
+            lmExtendTimeout()
+            lmCheckIdle()
+        end
     elseif channel == COMM_CHANNEL then
-        onAttachPoints(id, msg)
+        -- ATTACHPOINTS from [LS]LockGuard-object
+        local prop_key = tostring(id)
+        local data = ll.ParseString2List(msg, {"|"}, {})
+        local p = props[prop_key]
+        if data[1] ~= "ATTACHPOINTS" or not p then
+            return
+        end
+        closePropListen(prop_key)
+        for i = 2, #data - 1, 2 do
+            if p.rings[data[i]] == nil then
+                p.rings[data[i]] = data[i + 1]
+            end
+        end
+        -- link the cuffs waiting for these rings
+        for _, s in seatList() do
+            if #s.lg > 0 then
+                lgChain(s, s.lg)
+            end
+        end
     end
 end)
 

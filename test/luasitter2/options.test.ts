@@ -1,16 +1,15 @@
-// LuaSitter2: the [LS]options plugin: textures, colours, alpha, glow, fullbright,
-// lights and sounds of named prims, applied by link message 90250 (LSpos BUTTON
-// lines), by pose (90045, with * and per-sitter lines), by BUTTON link numbers,
-// by TOGGLE, and when the furniture is empty; notecard problems with line numbers,
-// reloading, the NAK fallback, and Unicode names.
+// [LS]options: light, glow, fullbright, texture, color, alpha and sounds per prim and face; OPTION, BUTTON,
+// TOGGLE, POSE and EMPTY lines; notecard problems and reloading.
 import { describe, it, expect } from 'vitest'
 import { makeInventoryItem, InventoryType } from '@rezless/vitest'
 import { buildFurniture, LS2_SCRIPTS } from '../helpers/furniture.js'
 import type { Furniture } from '../helpers/furniture.js'
+import { NAK } from './_helpers.js'
 
-const NAK = '\n\x15\n'
 const CARD = '[LS]options_settings'
+
 const SOUND_UUID = '44444444-0000-0000-0000-000000000001'
+
 const TEX_UUID = '55555555-0000-0000-0000-000000000001'
 
 const LSPOS = `SITTER 0
@@ -71,10 +70,15 @@ function addItem(f: Furniture, name: string, type: 'texture' | 'sound', i: numbe
 }
 
 const prim = (f: Furniture, link: number) => f.prims[link - 1]!.params
+
 const face = (f: Furniture, link: number, n: number) => prim(f, link).faces[n]!
+
 const light = (f: Furniture) => prim(f, 2).pointLight
+
 const sound = (f: Furniture, link = 1) => f.prims[link - 1]!.sound.current
+
 const apply = (f: Furniture, name: string) => f.broadcast(90250, name, '')
+
 const printed = (f: Furniture) => f.printed('[LS]options')
 
 describe('LuaSitter2 [LS]options: settings', () => {
@@ -543,5 +547,65 @@ POSE *|Lamp on`)
     expect(f.printed('[LS]options')).toEqual([])
     f.broadcast(90250, 'Lamp on', '')
     expect(f.prims[1]!.params.faces[0]!.glow).toBeCloseTo(0.3)
+  })
+})
+
+// [LS]options
+describe('[LS]options', () => {
+  async function options(settings: string, sitters = 1) {
+    const sits = ['[LS]sit']
+    for (let i = 1; i < sitters; i++) sits.push(`[LS]sit ${i}`)
+    const f = await buildFurniture({
+      sources: LS2_SCRIPTS,
+      scripts: [...sits, '[LS]options'],
+      prims: 4,
+      primNames: { 2: 'Lamp', 3: 'Lamp', 4: 'Sheet' },
+      notecards: {
+        LSpos: `SITTER 0\nPOSE A|anim1\nPOSE B|anim1\n{A}<0,0,0.5><0,0,0>\n{B}<0,0,0.5><0,0,0>` +
+          (sitters > 1 ? `\nSITTER 1\nPOSE A|anim1\nPOSE B|anim1\n{A}<0,0,0.5><0,0,0>\n{B}<0,0,0.5><0,0,0>` : ''),
+        '[LS]options_settings': settings,
+      },
+      animations: ['anim1'],
+    })
+    f.start()
+    return f
+  }
+  const glow = (f: Furniture, link: number) => f.prims[link - 1]!.params.faces[0]!.glow
+
+  it('a TOGGLE switches every prim of the same name, in turn', async () => {
+    const f = await options('OPTION On|Lamp|glow 1\nOPTION Off|Lamp|glow 0\nTOGGLE Lamp|On|Off')
+    f.broadcast(90250, 'Lamp', '')
+    expect([glow(f, 2), glow(f, 3)]).toEqual([1, 1])
+    f.broadcast(90250, 'Lamp', '')
+    expect([glow(f, 2), glow(f, 3)]).toEqual([0, 0])
+  })
+
+  it('EMPTY applies only when the last of two sitters stands up', async () => {
+    const f = await options('OPTION Dark|Lamp|glow 0\nOPTION Lit|Lamp|glow 1\nPOSE *|Lit\nEMPTY Dark', 2)
+    const alice = f.avatar('Alice')
+    const bob = f.avatar('Bob')
+    f.sit(alice)
+    f.sit(bob)
+    expect(glow(f, 2)).toBe(1)
+    f.stand(alice)
+    expect(glow(f, 2)).toBe(1)
+    f.stand(bob)
+    expect(glow(f, 2)).toBe(0)
+  })
+
+  it('a POSE line for sitter 1 follows the seat after a swap', async () => {
+    const f = await options('OPTION Red|Sheet|glow 0.5\nOPTION Blue|Sheet|glow 0.2\nPOSE A|Red|0\nPOSE A|Blue|1', 2)
+    const alice = f.avatar('Alice')
+    const bob = f.avatar('Bob')
+    f.sit(alice)
+    f.sit(bob)
+    f.settle(1_000)
+    // the last 90045 wins: who played A last
+    f.broadcast(90045, `0|A|anim1|0|${alice.key}@${bob.key}||1`, alice.key)
+    expect(glow(f, 4)).toBeCloseTo(0.5)
+    f.click(alice, '[SWAP]')
+    f.settle(2_000)
+    f.broadcast(90045, `1|A|anim1|0|${bob.key}@${alice.key}||1`, alice.key)
+    expect(glow(f, 4)).toBeCloseTo(0.2)
   })
 })

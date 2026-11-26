@@ -30,6 +30,8 @@
   - FIX: on_rez picked new comm/menu channels but kept listening on the old
     ones, so the EXTRAS menu and prop saving stopped working after re-rez.
     The listens are re-created on the new channels.
+  - FIX: sold in place (CHANGED_OWNER without a rez), the [EXTRA] menu still
+    listened to the old owner. Its listen is opened again for the new owner.
   - FIX: [CLEAR]/[OK]/selection loops deleted list items while iterating
     forwards and could skip an adjacent duplicate. All matches are removed.
   - FIX: the sound volume chosen in the sound menu was discarded ("|1" was
@@ -40,6 +42,10 @@
     stale when a FACE was cleared/replaced (could send an empty animation
     name to LSsit). They reference the setting itself, and choosing a new
     FACE stops the owner's previous sequence first.
+  - FIX: a [SWAP] (90030) stops both avatars' expression sequences at once:
+    the 1 s tick could send the old seat's expression to the avatar after its
+    new seat took it, where it kept playing. The new seats' poses (90045)
+    start their own sequences, as before.
   - Facial-expression timer uses LLTimers; items are given via a 1 s timer
     instead of llSleep(1) (one second apart, as before).
   - A prop rezzed by a BUTTON (90200) waits 1 s on a timer instead of
@@ -118,15 +124,20 @@ local function startsWith(s: string, p: string): boolean
     return string.sub(s, 1, #p) == p
 end
 
+-- constant lists for ll.ParseStringKeepNulls (not built again on every call)
+local NONE: { string } = {}
+local BAR = { "|" }
+local CARD_SEPS = { " | ", " |", "| ", "|" }
+
 local function split(s: string, sep: string): { string }
-    return ll.ParseStringKeepNulls(s, { sep }, {})
+    return ll.ParseStringKeepNulls(s, { sep }, NONE)
 end
 
 local function orderButtons(b: { string }): { string }
     local out = {}
-    local n = #b
-    for _, r in { { n - 2, n }, { n - 5, n - 3 }, { n - 8, n - 6 }, { n - 11, n - 9 } } do
-        for i = math.max(r[1], 1), r[2] do
+    -- rows of three from the end: n-2..n, n-5..n-3, n-8..n-6, n-11..n-9
+    for hi = #b, #b - 9, -3 do
+        for i = math.max(hi - 2, 1), hi do
             table.insert(out, b[i])
         end
     end
@@ -273,7 +284,7 @@ local function lastDataFor(list: { Setting }, pose: string, seps: { string }): s
     local text = "N/A"
     for _, s in list do
         if s.trigger == pose then
-            text = L(ll.ParseStringKeepNulls(s.data, seps, {}), 1)
+            text = L(ll.ParseStringKeepNulls(s.data, seps, NONE), 1)
         end
     end
     return text
@@ -281,18 +292,6 @@ end
 
 local function remove_props()
     ll.RegionSay(comm_channel, "REMPROPS")
-end
-
-local function check_sitters()
-    for _, s in SITTERS do
-        if s ~= NULL then
-            return
-        end
-    end
-    remove_props()
-    running = {}
-    setTimer(0, function() end)
-    pose_name = ""
 end
 
 local function get_number_of_scripts(basename: string): number
@@ -427,6 +426,18 @@ local function remove_sequences(id: string)
     end
 end
 
+local function check_sitters()
+    for _, s in SITTERS do
+        if s ~= NULL then
+            return
+        end
+    end
+    remove_props()
+    running = {}
+    setTimer(0, onSequenceTimer) -- (0: the timer stops; the function is not used)
+    pose_name = ""
+end
+
 local function dialog(text: string, buttons: { string })
     ll.Dialog(ll.GetOwner(), text, orderButtons(buttons), menu_channel)
 end
@@ -435,9 +446,9 @@ local function main_menu()
     page = 0
     local text = if camera_position ~= ZERO_VECTOR then "YES" else "N/A"
     local menu_text = "\n" .. product_and_version .. "\nEXTRAS for Pose:" .. pose_name .. "\n\nCamera:" .. text .. "\nProp:"
-    menu_text ..= lastDataFor(props, pose_name, { "|" }) .. "\nSound:"
-    menu_text ..= lastDataFor(sounds, pose_name, { "|" }) .. "\nItem:"
-    menu_text ..= lastDataFor(items, pose_name, { "|" }) .. "\nFace:"
+    menu_text ..= lastDataFor(props, pose_name, BAR) .. "\nSound:"
+    menu_text ..= lastDataFor(sounds, pose_name, BAR) .. "\nItem:"
+    menu_text ..= lastDataFor(items, pose_name, BAR) .. "\nFace:"
     menu_text ..= lastDataFor(anims, pose_name, { "|", ":" }) .. "\n"
     dialog(menu_text, { "[TOP]", "[CAMERA]", "[PROPS]", "[SOUNDS]", "[ITEMS]", "[FACES]" })
 end
@@ -456,27 +467,28 @@ local function choice_menu(options: { string })
         while #menu_items < 8 do
             table.insert(menu_items, "~")
         end
-        for _, b in { "[CLEAR]", "[BACK]", "[PAGE-]", "[PAGE+]" } do
-            table.insert(menu_items, b)
-        end
+        table.insert(menu_items, "[CLEAR]")
+        table.insert(menu_items, "[BACK]")
+        table.insert(menu_items, "[PAGE-]")
+        table.insert(menu_items, "[PAGE+]")
     end
     dialog(menu_text, menu_items)
 end
 
-local function facial_anims(newpage: number): { string }
+-- page newpage (8 entries) of a list; sets page and pages
+local function pageOf(list: { string }, newpage: number): { string }
     page = newpage
-    pages = #facial_anim_list // 8
+    pages = #list // 8
     local out = {}
     for i = 8 * page + 1, 8 * page + 8 do
-        if facial_anim_list[i] then
-            table.insert(out, facial_anim_list[i])
+        if list[i] then
+            table.insert(out, list[i])
         end
     end
     return out
 end
 
 local function get_contents(itype: number, newpage: number): { string }
-    page = newpage
     local names: { string } = {}
     for i = 1, ll.GetInventoryNumber(itype) do
         local n = ll.GetInventoryName(itype, i)
@@ -484,14 +496,7 @@ local function get_contents(itype: number, newpage: number): { string }
             table.insert(names, n)
         end
     end
-    pages = #names // 8
-    local contents = {}
-    for i = 8 * page + 1, 8 * page + 8 do
-        if names[i] then
-            table.insert(contents, names[i])
-        end
-    end
-    return contents
+    return pageOf(names, newpage)
 end
 
 local function camera_menu()
@@ -499,14 +504,12 @@ local function camera_menu()
 end
 
 local function menu_determine(mtype: string)
-    if mtype == "[PROPS]" then
+    if mtype == "[PROPS]" or mtype == "[ITEMS]" then
         choice_menu(get_contents(INVENTORY_OBJECT, page))
     elseif mtype == "[SOUNDS]" then
         choice_menu(get_contents(INVENTORY_SOUND, page))
     elseif mtype == "[FACES]" then
-        choice_menu(facial_anims(page))
-    elseif mtype == "[ITEMS]" then
-        choice_menu(get_contents(INVENTORY_OBJECT, page))
+        choice_menu(pageOf(facial_anim_list, page))
     elseif mtype == "[CAMERA]" then
         if tostring(ll.GetPermissionsKey()) == owner() and bit32.btest(ll.GetPermissions(), PERMISSION_TRACK_CAMERA) then
             camera_menu()
@@ -515,15 +518,6 @@ local function menu_determine(mtype: string)
         end
     end
     menu_type = mtype
-end
-
-local function volumeText(): string
-    -- compact form for the notecard ("1", "0.8", ...)
-    local v = math.floor(volume * 10 + 0.5) / 10
-    if v == math.floor(v) then
-        return tostring(math.floor(v))
-    end
-    return tostring(v)
 end
 
 local function sound_menu()
@@ -545,16 +539,6 @@ local function openListens(menuEnabled: boolean, commEnabled: boolean)
     menu_listen_handle = ll.Listen(menu_channel, "", ll.GetOwner(), "")
     ll.ListenControl(comm_listen_handle, commEnabled)
     ll.ListenControl(menu_listen_handle, menuEnabled)
-end
-
-local function relPosRot(other: uuid): (vector?, quaternion?)
-    local mine = ll.GetObjectDetails(ll.GetKey(), { OBJECT_POS, OBJECT_ROT })
-    local theirs = ll.GetObjectDetails(other, { OBJECT_POS, OBJECT_ROT })
-    if theirs[1] == nil or theirs[1] == ZERO_VECTOR then
-        return nil, nil
-    end
-    local f = mine[2] :: quaternion
-    return ((theirs[1] :: vector) - (mine[1] :: vector)) / f, (theirs[2] :: quaternion) / f
 end
 
 --------------------------------------------------------------------------
@@ -622,7 +606,9 @@ local function onListen(channel: number, name: string, uid: uuid, message: strin
         elseif message == "[OK]" then
             removeTrigger(sounds, pose_name)
             -- FIX: store the chosen volume (AVsitter1 always stored 1)
-            table.insert(sounds, { trigger = pose_name, data = sound .. "|" .. loop .. "|" .. volumeText() })
+            -- volume in compact form for the notecard ("1", "0.8", ...)
+            local v = math.floor(volume * 10 + 0.5) / 10
+            table.insert(sounds, { trigger = pose_name, data = sound .. "|" .. loop .. "|" .. tostring(if v == math.floor(v) then math.floor(v) else v) })
             main_menu()
         elseif message == "[LOOP]" or message == "[NO LOOP]" then
             loop = if message == "[LOOP]" then 1 else 0
@@ -645,7 +631,7 @@ local function onListen(channel: number, name: string, uid: uuid, message: strin
                 removeTrigger(anims, pose_name)
                 -- FIX: stop the owner's previous expression before starting the new one
                 remove_sequences(owner())
-                local anim = L(facial_anims(page), n)
+                local anim = L(pageOf(facial_anim_list, page), n)
                 table.insert(anims, { trigger = pose_name, data = anim .. ":1|" })
                 local index = findTrigger(anims, pose_name)
                 if index then
@@ -663,8 +649,13 @@ local function onListen(channel: number, name: string, uid: uuid, message: strin
         end
     elseif channel == comm_channel then
         if tostring(ll.GetOwnerKey(uid)) == owner() and message == "SAVEPROP" then
-            local target_pos, target_rot = relPosRot(uid)
-            if target_pos and target_rot then
+            -- the prop's position and rotation relative to this prim
+            local mine = ll.GetObjectDetails(ll.GetKey(), { OBJECT_POS, OBJECT_ROT })
+            local theirs = ll.GetObjectDetails(uid, { OBJECT_POS, OBJECT_ROT })
+            if theirs[1] ~= nil and theirs[1] ~= ZERO_VECTOR then
+                local f = mine[2] :: quaternion
+                local target_pos = ((theirs[1] :: vector) - (mine[1] :: vector)) / f
+                local target_rot = (theirs[2] :: quaternion) / f
                 removeTrigger(props, pose_name)
                 table.insert(props, {
                     trigger = pose_name,
@@ -720,13 +711,16 @@ local function flush_pending_rez()
 end
 
 local function onLinkMessage(sender: number, num_: number, msg: string, id: string)
-    flush_pending_rez()
+    if pending_rez then
+        flush_pending_rez()
+    end
     if num_ == 90075 then
         stopSound()
         playing_sound_for = NULL
         setSitter(int(msg), NULL)
         check_sitters()
-    elseif sender == ll.GetLinkNumber() then
+    elseif (num_ == 1125 or (num_ >= 90010 and num_ <= 90200)) and sender == ll.GetLinkNumber() then
+        -- (the numbers handled below, tested before ll.GetLinkNumber: not the 90001 expressions)
         if num_ == 1125 then
             expressions_toggle_off = not expressions_toggle_off
             local expressions_text = if expressions_toggle_off then "OFF" else "ON"
@@ -799,6 +793,15 @@ local function onLinkMessage(sender: number, num_: number, msg: string, id: stri
                 check_sitters()
             end
         elseif num_ == 90030 then
+            -- FIX: the expression sequences of both avatars kept running until their new
+            -- seat's 90045, so the 1 s tick could send the old seat's expression (90001)
+            -- after the new seat had taken the avatar: it played there and stayed. They
+            -- stop now; each new seat's 90045 starts its own sequence.
+            for _, n in { int(msg), int(id) } do
+                if n >= 0 and n < #SITTERS and SITTERS[n + 1] ~= NULL then
+                    remove_sequences(SITTERS[n + 1])
+                end
+            end
             setSitter(int(msg), NULL)
             setSitter(int(id), NULL)
         elseif num_ == 90070 then
@@ -858,6 +861,13 @@ local function onPermissions(_perm: number)
 end
 
 local function onChanged(change: number)
+    if bit32.btest(change, CHANGED_OWNER) then
+        -- FIX: upstream kept the menu listen of the old owner after a sale in place.
+        -- Closed until the new owner opens the menu (as after a rez).
+        ll.ListenRemove(menu_listen_handle)
+        menu_listen_handle = ll.Listen(menu_channel, "", ll.GetOwner(), "")
+        ll.ListenControl(menu_listen_handle, false)
+    end
     if bit32.btest(change, CHANGED_INVENTORY) then
         if posCardSig() ~= notecard_key or get_number_of_scripts(SITTER_BASENAME) ~= #SITTERS then
             remove_props()
@@ -882,7 +892,7 @@ local function onLine(raw: string, _lineNo: number)
         command = ll.GetSubString(data, 1, -2)
         rest = data
     end
-    local parts = ll.ParseStringKeepNulls(rest, { " | ", " |", "| ", "|" }, {})
+    local parts = ll.ParseStringKeepNulls(rest, CARD_SEPS, NONE)
     data = table.concat(parts, "|", 2)
     local pose = L(parts, 1)
     if startsWith(pose, "S:") then

@@ -38,6 +38,8 @@
       twice (once by the caller, once in dialog()), scrambling their order
       when there were more than 3.
     - The 120 s listen timeout is a one-shot timer (the LSL timer kept firing).
+    - FIX: sitters whose names share the first 12 characters had the same
+      button (the second could not be chosen); repeats are numbered.
 ]]
 
 local product = "LuaSitter Menu Control"
@@ -48,28 +50,6 @@ local NULL = tostring(NULL_KEY)
 
 local function K(s: string?): uuid
     return touuid(s or "") or NULL_KEY
-end
-
-local function replace(s: string, search: string, rep: string): string
-    return ll.ReplaceSubString(s, search, rep, 0)
-end
-
-local function split(s: string, sep: string): {string}
-    return ll.ParseStringKeepNulls(s, {sep}, {})
-end
-
-local function orderButtons(b: {string}): {string}
-    -- rows of 3 from the end (the last 12 buttons at most), top row first
-    local out = {}
-    local n = #b
-    for last = n, n - 9, -3 do
-        table.move(b, math.max(last - 2, 1), last, #out + 1, out)
-    end
-    return out
-end
-
-local function randomChannel(): number
-    return -(math.floor(ll.Frand(2147483520)) + 1)
 end
 
 local DESIGNATIONS_NOW: {string} = {}
@@ -87,9 +67,15 @@ end
 
 local function dialog(text: string, menu_items: {string}, id: string)
     ll.ListenRemove(menu_handle)
-    menu_channel = randomChannel()
+    menu_channel = -(math.floor(ll.Frand(2147483520)) + 1)
     menu_handle = ll.Listen(menu_channel, "", K(id), "")
-    ll.Dialog(K(id), product .. " " .. version .. "\n\n" .. text .. "\n", orderButtons(menu_items), menu_channel)
+    -- the buttons in rows of 3 from the end (the last 12 buttons at most), top row first
+    local ordered = {}
+    local n = #menu_items
+    for last = n, n - 9, -3 do
+        table.move(menu_items, math.max(last - 2, 1), last, #ordered + 1, ordered)
+    end
+    ll.Dialog(K(id), product .. " " .. version .. "\n\n" .. text .. "\n", ordered, menu_channel)
     if listenTimer then
         LLTimers:off(listenTimer)
     end
@@ -99,31 +85,8 @@ local function dialog(text: string, menu_items: {string}, id: string)
     end)
 end
 
--- One page of a menu with one button per sitter. When everything fits in one
--- dialog (12 buttons) there is a single page. Otherwise each page shows as many
--- names as fit, padded with " ", then the fixed buttons, then PAGE_PREV /
--- PAGE_NEXT (pages wrap around).
 local PAGE_PREV, PAGE_NEXT = "[<<]", "[>>]"
 local CAPTURE_NEW = "Capture new…" -- upstream: "Capture..."
-local function pageOf(items: {string}, fixed: {string}, page: number): ({string}, number)
-    local out = {}
-    if #items + #fixed <= 12 then
-        table.move(items, 1, #items, 1, out)
-        table.move(fixed, 1, #fixed, #out + 1, out)
-        return out, 0
-    end
-    local per = 12 - #fixed - 2
-    local pages = (#items + per - 1) // per
-    page %= pages
-    table.move(items, page * per + 1, math.min(page * per + per, #items), 1, out)
-    while #out < per do
-        table.insert(out, " ")
-    end
-    table.move(fixed, 1, #fixed, #out + 1, out)
-    table.insert(out, PAGE_PREV)
-    table.insert(out, PAGE_NEXT)
-    return out, page
-end
 
 local controller_page = 0 -- page of the "Which avatar?" menu
 
@@ -152,11 +115,20 @@ local function controller_menu(id: string)
         SITTERS_MENUKEYS = {}
         for _, sitter in SITTERS do
             if sitter ~= NULL then
-                table.insert(menu_items, ll.GetSubString(replace(ll.Key2Name(K(sitter)), " Resident", ""), 1, 12))
+                local name = ll.ReplaceSubString(ll.Key2Name(K(sitter)), " Resident", "", 0)
+                local label = ll.GetSubString(name, 1, 12)
+                -- FIX: upstream showed two sitters whose names start alike with the same
+                -- button, and both opened the first one's menu: number the repeats
+                local k = 1
+                while table.find(menu_items, label) do
+                    k += 1
+                    label = ll.GetSubString(name, 1, 10) .. " " .. tostring(k)
+                end
+                table.insert(menu_items, label)
                 table.insert(SITTERS_MENUKEYS, sitter)
             end
         end
-        SITTERS_SHORTNAMES = menu_items -- not modified below (pageOf copies it)
+        SITTERS_SHORTNAMES = menu_items -- not modified below (the page is a copy)
         local text = "Which avatar?"
         local fixed = {}
         if hasRLV then
@@ -171,8 +143,26 @@ local function controller_menu(id: string)
             end
         end
         if #menu_items > 0 then
-            local buttons
-            buttons, controller_page = pageOf(menu_items, fixed, controller_page)
+            -- One page of the menu. When everything fits in one dialog (12 buttons)
+            -- there is a single page. Otherwise each page shows as many names as fit,
+            -- padded with " ", then the fixed buttons, then PAGE_PREV / PAGE_NEXT
+            -- (pages wrap around).
+            local buttons = {}
+            local per = 12 - #fixed
+            if #menu_items > per then
+                per -= 2
+                controller_page %= (#menu_items + per - 1) // per
+                table.move(menu_items, controller_page * per + 1, math.min(controller_page * per + per, #menu_items), 1, buttons)
+                while #buttons < per do
+                    table.insert(buttons, " ")
+                end
+                table.insert(fixed, PAGE_PREV)
+                table.insert(fixed, PAGE_NEXT)
+            else
+                table.move(menu_items, 1, #menu_items, 1, buttons)
+                controller_page = 0
+            end
+            table.move(fixed, 1, #fixed, #buttons + 1, buttons)
             dialog(text, buttons, id) -- FIX: was order_buttons()'d twice
         end
     end
@@ -195,7 +185,7 @@ LLEvents:on("link_message", function(_sender: number, num: number, msg: string, 
             dialog(text, {"Take Control", "[CANCEL]"}, id)
         end
     elseif num == 90206 then
-        DESIGNATIONS_NOW = split(msg, "|")
+        DESIGNATIONS_NOW = ll.ParseStringKeepNulls(msg, {"|"}, {})
     end
 end)
 

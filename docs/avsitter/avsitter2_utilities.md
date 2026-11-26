@@ -18,6 +18,8 @@ If you wish to include a security function, place this script in the root prim o
 
 > **Note:** In GROUP ONLY mode, the avatar must have set their active group to the same group the furniture is set to.
 
+> **Group-deeded furniture:** Set Sit and Menu access before you deed the furniture to a group. Once it is deeded, the group is the owner, so no avatar counts as the owner: nobody can open the security menu to change the settings, and OWNER access lets nobody in. Use ALL or GROUP for deeded furniture.
+
 ### [AV]select script
 If you have a setup with more than one SITTER then you may prefer to offer a menu of the different seats instead of having the usual [SWAP] ability which just moves an avatar to the next seat.
 
@@ -66,9 +68,9 @@ Follow this step by step guide for more details: [MLP-converter step-by-step gui
 | --- | --- |
 | `[AV]root` | `[LS]root` |
 | `[AV]root-security` | `[LS]root-security` |
-| `[AV]select` | `[LS]select`. Choosing the seat you are already in shows the menu instead of swapping with yourself (AVsitter PR #158). |
+| `[AV]select` | `[LS]select`. Choosing the seat you are already in shows the menu again. With more than 11 seats the menu is paged with `[<<]` / `[>>]`, and long seat names are shortened on the button only. |
 | AVhipfix animation | Can be named `LShipfix` (preferred) or `AVhipfix`. |
-| AVpos-generator, AVpos-shifter, MLP-converter | One script, `LS-notecard-tools`. Drop it in and choose **Generate**, **Shift** or **MLP convert** from its menu. Output is the same as the original tools, in chat. |
+| AVpos-generator, AVpos-shifter, MLP-converter | One script, `LS-notecard-tools`. Drop it in and choose **Generate**, **Shift** or **MLP convert** from its menu. The output, in chat, is the same as the original tools'. |
 | Anim-perm-checker, Missing-anim-finder | Part of `LS-setup-checker`. Choose **PERMS** or **ANIMS** from its menu (or **ALL**). |
 | (Noob-detector) | Part of `LS-setup-checker`: **REPORT** prints a setup report in chat that you can copy and share. It recognises LuaSitter and AVsitter scripts and warns about mixed setups. |
 | (new) | Part of `LS-setup-checker`: **NOTECARD** lists every problem in the pose notecards with its line number (see [Troubleshooting: notecard check](../luasitter/troubleshooting.md)). |

@@ -24,6 +24,10 @@
     - Clicking a blank filler button re-shows the menu.
     - More than 11 seats: the seat menu is paged with [<<] / [>>] (upstream
       could only show 11 seats plus [ADJUST]).
+    - FIX: seat names over 24 bytes (llDialog's limit) made the whole seat menu
+      fail; the button is shortened, the menu text keeps the full name.
+    - Learns who sits from 90045 as well as 90070, so avatars seated when the
+      notecard is saved (all scripts reset) still get the seat menu.
 ]]
 
 local VERSION = "3.0-lua1"
@@ -33,7 +37,7 @@ local product = "LuaSitter seat select"
 local function posCard(n: number?): string
     if n then
         -- per-sitter notecard: never "LSpos 1", the name Second Life gives a duplicate copy
-        return "LSpos sitter " .. tostring(n)
+        return "LSpos sitter " .. n
     end
     if ll.GetInventoryType("LSpos") ~= INVENTORY_NOTECARD and ll.GetInventoryType("AVpos") == INVENTORY_NOTECARD then
         return "AVpos"
@@ -42,7 +46,6 @@ local function posCard(n: number?): string
 end
 local notecard_name = posCard()
 local main_script = "[LS]sit"
-local verbose = 0
 
 local NULL = tostring(NULL_KEY)
 
@@ -72,25 +75,6 @@ local function L(t: {any}, i: number): string
         return ""
     end
     return tostring(v)
-end
-
-local function replace(s: string, search: string, rep: string): string
-    return ll.ReplaceSubString(s, search, rep, 0)
-end
-
-local function orderButtons(b: {string}): {string}
-    local out = {}
-    local n = #b
-    for _, r in { {n - 2, n}, {n - 5, n - 3}, {n - 8, n - 6}, {n - 11, n - 9} } do
-        for i = math.max(r[1], 1), r[2] do
-            table.insert(out, b[i])
-        end
-    end
-    return out
-end
-
-local function randomChannel(): number
-    return -(math.floor(ll.Frand(2147483520)) + 1)
 end
 
 local function readNotecard(name: string, onLine: (string, number) -> (), onDone: (number) -> ())
@@ -142,20 +126,15 @@ local BUTTONS: {string} = {}
 local SITTERS: {string} = {}
 local SYNCS: {boolean} = {}
 local CUSTOM_TEXT = ""
+local LABELS: {string} = {} -- seat buttons: BUTTONS shortened to llDialog's 24 bytes (set once loaded)
 local menu_channel = 0
 local menu_handle = 0
 local reading_notecard_section = -1
 local notecards_signature = ""
 
-local function Out(level: number, out: string)
-    if verbose >= level then
-        print(ll.GetScriptName() .. "[" .. VERSION .. "] " .. out)
-    end
-end
-
 local function get_number_of_scripts(): number
     local i = 1
-    while ll.GetInventoryType(main_script .. " " .. tostring(i)) == INVENTORY_SCRIPT do
+    while ll.GetInventoryType(main_script .. " " .. i) == INVENTORY_SCRIPT do
         i += 1
     end
     return i
@@ -217,9 +196,9 @@ local function menu(av: string)
             local sk = SITTERS[i] or NULL
             local avname = ll.Key2Name(K(sk))
             if ((select_type == 0 and not SYNCS[i]) or select_type == 2) and avname ~= "" and av ~= sk then
-                table.insert(menu_buttons, "⊘" .. ll.GetSubString(replace(avname, " Resident", " "), 1, 12))
+                table.insert(menu_buttons, "⊘" .. ll.GetSubString(ll.ReplaceSubString(avname, " Resident", " ", 0), 1, 12))
             else
-                table.insert(menu_buttons, BUTTONS[i])
+                table.insert(menu_buttons, LABELS[i] or BUTTONS[i])
             end
         end
         if #menu_buttons + 1 > 12 then
@@ -231,15 +210,23 @@ local function menu(av: string)
             end
             table.insert(menu_buttons, "[ADJUST]")
         end
+        -- rows of three from the last: llDialog fills the dialog from the bottom
+        local ordered = {}
+        local n = #menu_buttons
+        for _, r in { {n - 2, n}, {n - 5, n - 3}, {n - 8, n - 6}, {n - 11, n - 9} } do
+            for i = math.max(r[1], 1), r[2] do
+                table.insert(ordered, menu_buttons[i])
+            end
+        end
         ll.ListenControl(menu_handle, true)
-        ll.Dialog(K(av), product .. " " .. VERSION .. "\n\n" .. CUSTOM_TEXT .. "[" .. BUTTONS[sitter_index] .. "]", orderButtons(menu_buttons), menu_channel)
+        ll.Dialog(K(av), product .. " " .. VERSION .. "\n\n" .. CUSTOM_TEXT .. "[" .. BUTTONS[sitter_index] .. "]", ordered, menu_channel)
     end
 end
 
 LLEvents:on("listen", function(_chan: number, _name: string, uid: uuid, message: string)
     local id = tostring(uid)
     local av_index = table.find(SITTERS, id)
-    local button_index = table.find(BUTTONS, message)
+    local button_index = table.find(LABELS, message)
     if av_index then
         if (message == PAGE_PREV or message == PAGE_NEXT) and not button_index then
             menu_page[id] = (menu_page[id] or 0) + (if message == PAGE_NEXT then 1 else -1)
@@ -280,8 +267,9 @@ LLEvents:on("link_message", function(sender: number, num: number, msg: string, i
     if sender ~= ll.GetLinkNumber() then
         return
     end
-    local one = int(msg) + 1
+    -- (one = msg + 1: read only by the messages that use it)
     if num == 90055 then
+        local one = int(msg) + 1
         if one >= 1 and one <= #SYNCS then
             -- the pose name is the first "|" field of id; "P:" holds no "|"
             SYNCS[one] = string.sub(id, 1, 2) ~= "P:"
@@ -293,15 +281,25 @@ LLEvents:on("link_message", function(sender: number, num: number, msg: string, i
             SITTERS[index] = NULL
         end
     elseif num == 90030 or num == 90032 then -- 90032: swap and return the menu (issue #140)
-        local two = int(id) + 1
+        local one, two = int(msg) + 1, int(id) + 1
         if SITTERS[one] then
             SITTERS[one] = NULL
         end
         if SITTERS[two] then
             SITTERS[two] = NULL
         end
-    elseif num == 90070 then
+    elseif num == 90070 or (num == 90045 and touuid(id) ~= nil and id ~= NULL) then
+        -- 90045 too (pose playing: field 0 = sitter number, id = avatar): after a notecard
+        -- save the sit scripts adopt the seated avatars (90070) before this script's reset
+        -- has run, so it would learn nobody and show no seat menu (LuaSitter 3.0-lua1 bug)
+        local one = int(msg) + 1
         if SITTERS[one] then
+            if num == 90045 then
+                local other = table.find(SITTERS, id)
+                if other and other ~= one then
+                    SITTERS[other] = NULL
+                end
+            end
             SITTERS[one] = id
         end
     elseif num == 90009 then
@@ -340,7 +338,7 @@ local function parse_line(data: string, only_sitter: number?)
     local part0 = L(parts, 1)
     if command == "TEXT" then
         if only_sitter == nil then
-            CUSTOM_TEXT = replace(part0, "\\n", "\n") .. "\n"
+            CUSTOM_TEXT = ll.ReplaceSubString(part0, "\\n", "\n", 0) .. "\n"
         end
     elseif command == "SITTER" then
         local section = int(part0)
@@ -365,29 +363,29 @@ local function parse_line(data: string, only_sitter: number?)
     elseif command == "POSE" or command == "SYNC" then
         local s = reading_notecard_section
         if s >= 0 and s < #SITTERS then
-            if BUTTONS[s + 1] == "Sitter " .. tostring(s) then
+            if BUTTONS[s + 1] == "Sitter " .. s then
                 part0 = ll.GetSubString(part0, 1, 23)
                 if table.find(BUTTONS, part0) == nil then
                     BUTTONS[s + 1] = part0
                 end
             else
                 -- more than one pose: keep the generic name
-                BUTTONS[s + 1] = "Sitter " .. tostring(s)
+                BUTTONS[s + 1] = "Sitter " .. s
                 reading_notecard_section = -1
             end
         end
     end
 end
 
-local function init()
-    menu_channel = randomChannel()
+do -- start
+    menu_channel = -(math.floor(ll.Frand(2147483520)) + 1)
     menu_handle = ll.Listen(menu_channel, "", NULL_KEY, "")
     ll.ListenControl(menu_handle, false)
     local count = get_number_of_scripts()
     for i = 0, count - 1 do
         table.insert(SITTERS, NULL)
         table.insert(SYNCS, false)
-        table.insert(BUTTONS, "Sitter " .. tostring(i))
+        table.insert(BUTTONS, "Sitter " .. i)
     end
     -- per-sitter notecards (PR #151)
     local own: {number} = {}
@@ -398,7 +396,7 @@ local function init()
         end
     end
     notecards_signature = get_notecards_signature()
-    Out(0, "Loading...")
+    print(ll.GetScriptName() .. "[" .. VERSION .. "] Loading...")
     local step = 0
     local function next_notecard()
         step += 1
@@ -406,23 +404,34 @@ local function init()
             reading_notecard_section = -1
             readNotecard(notecard_name, function(line: string, _n: number)
                 parse_line(line, nil)
-            end, function(_total: number)
-                next_notecard()
-            end)
+            end, next_notecard)
         elseif step - 1 <= #own then
             local n = own[step - 1]
             reading_notecard_section = n
-            BUTTONS[n + 1] = "Sitter " .. tostring(n)
+            BUTTONS[n + 1] = "Sitter " .. n
             readNotecard(posCard(n), function(line: string, _n: number)
                 parse_line(line, n)
-            end, function(_total: number)
-                next_notecard()
-            end)
+            end, next_notecard)
         else
-            Out(0, "Ready")
+            -- FIX: llDialog refuses the whole dialog when a button label is over 24 BYTES;
+            -- upstream used the SITTER name uncut, so a long seat name left every sitter
+            -- without a seat menu. The label is cut on a UTF-8 character boundary (made
+            -- unique with "~N"); the menu text still shows the full name.
+            LABELS = {}
+            for i, t in BUTTONS do
+                local c, k, lbl = 24, 0, t
+                while #lbl > 24 or table.find(LABELS, lbl) do
+                    while bit32.band(string.byte(t, c + 1) or 0, 0xC0) == 0x80 do
+                        c -= 1 -- don't cut inside a character
+                    end
+                    k += 1
+                    lbl = string.sub(t, 1, c) .. (if k > 1 then "~" .. k - 1 else "")
+                    c = 24 - 1 - #tostring(k)
+                end
+                LABELS[i] = lbl
+            end
+            print(ll.GetScriptName() .. "[" .. VERSION .. "] Ready")
         end
     end
     next_notecard()
 end
-
-init()

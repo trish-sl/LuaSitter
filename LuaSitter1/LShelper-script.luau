@@ -61,22 +61,6 @@ local function num(v: any): number
     return tonumber(string.match(s, "^%s*([-+]?%d*%.?%d+[eE][-+]?%d+)") or string.match(s, "^%s*([-+]?%d*%.?%d+)") or "") or 0
 end
 
-local function lslVec(s: string): vector
-    local a, b, c = string.match(s, "^%s*<([^,]*),([^,]*),([^,>]*)")
-    if not a then
-        return ZERO_VECTOR
-    end
-    return vector(num(a), num(b), num(c))
-end
-
-local function lslRot(s: string): quaternion
-    local a, b, c, d = string.match(s, "^%s*<([^,]*),([^,]*),([^,]*),([^,>]*)")
-    if not a then
-        return ZERO_ROTATION
-    end
-    return quaternion(num(a), num(b), num(c), num(d))
-end
-
 local function L(t: { any }, i: number): string
     local v = t[i]
     if v == nil then
@@ -84,6 +68,10 @@ local function L(t: { any }, i: number): string
     end
     return tostring(v)
 end
+
+-- constant lists for ll.ParseString2List (not built again for every message)
+local BAR = { "|" }
+local NONE: { string } = {}
 
 local function color(): vector
     return colors[(start_param % #colors) + 1]
@@ -160,7 +148,7 @@ LLEvents:on("listen", function(_chan: number, _name: string, id: uuid, msg: stri
     if tostring(ll.GetOwnerKey(id)) ~= tostring(ll.GetOwner()) then
         return
     end
-    local data = ll.ParseString2List(msg, { "|" }, {})
+    local data = ll.ParseString2List(msg, BAR, NONE)
     local cmd = L(data, 1)
     if (cmd == "DONE" and int(L(data, 2)) == start_param) or cmd == "DONEA" then
         if av ~= NULL and av ~= "" then
@@ -178,8 +166,17 @@ LLEvents:on("listen", function(_chan: number, _name: string, id: uuid, msg: stri
         end
     elseif int(L(data, 2)) == start_param then
         if cmd == "POS" then
-            local pos = lslVec(L(data, 3))
-            local r = lslRot(L(data, 4))
+            -- LSL (vector) and (rotation) casts: "<x, y, z>" / "<x, y, z, s>", else zero
+            local pos, r = ZERO_VECTOR, ZERO_ROTATION
+            local a, b, c = string.match(L(data, 3), "^%s*<([^,]*),([^,]*),([^,>]*)")
+            if a then
+                pos = vector(num(a), num(b), num(c))
+            end
+            local d
+            a, b, c, d = string.match(L(data, 4), "^%s*<([^,]*),([^,]*),([^,]*),([^,>]*)")
+            if a then
+                r = quaternion(num(a), num(b), num(c), num(d))
+            end
             ll.SetLinkPrimitiveParamsFast(LINK_THIS, { PRIM_POSITION, pos, PRIM_ROTATION, r })
             if ll.GetPos() ~= pos then
                 warp(pos)

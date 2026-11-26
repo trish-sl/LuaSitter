@@ -1,13 +1,12 @@
-// Test harness: builds a piece of LuaSitter furniture in a rezless World and
-// fills the gaps between rezless and Second Life that LuaSitter depends on.
+// Test harness: builds a piece of LuaSitter furniture in a rezless World (rezless
+// 0.14), with avatars, and gives the tests short helpers to drive it.
 //
-// Gaps filled here:
-// - In Second Life, a seated avatar becomes an extra link of the object:
-//   llGetNumberOfPrims() counts it and llGetLinkKey(n) returns its key. rezless
-//   does not model this, so llGetNumberOfPrims and llGetLinkKey are mocked in
-//   every script to append the seated avatars (in seating order).
-// - In Second Life, animation permission requested from an avatar sitting on
-//   the object is granted automatically. settle() grants those requests.
+// rezless models what LuaSitter relies on: seated avatars are links after the
+// prims, the permissions of sitters and wearers are granted without a dialog,
+// inventory edits send CHANGED_INVENTORY, and every script runs one event per
+// simulator frame (1/45 s). The helpers move the clock on far enough for what
+// they start to finish (dialog answers include llDialog's 1 s forced delay).
+// The remaining differences from Second Life are listed in test/README.md.
 
 import { fileURLToPath } from 'node:url'
 import { readFileSync } from 'node:fs'
@@ -17,9 +16,8 @@ import {
   makeInventoryItem,
   InventoryType,
   World,
-  NULL_KEY,
 } from '@rezless/vitest'
-import type { Script, LoadedLinkset } from '@rezless/vitest'
+import type { Script, LoadedLinkset, Experience } from '@rezless/vitest'
 
 export const REPO = fileURLToPath(new URL('../../', import.meta.url))
 export const LS2 = REPO + 'LuaSitter2/'
@@ -27,6 +25,10 @@ export const LS1 = REPO + 'LuaSitter1/'
 
 export const OWNER = '00000000-0000-0000-0000-0000000000a1'
 export const REGION = 'Test'
+/** Where the furniture stands in the region. */
+export const FURNITURE_POS = { x: 128, y: 128, z: 25 }
+/** Where avatars stand: 2 m from the furniture, in chat range. */
+const NEAR = { x: 128, y: 126, z: 25 }
 
 /** Source files of the LuaSitter2 scripts, by inventory name. */
 export const LS2_SCRIPTS: Record<string, string> = {
@@ -35,7 +37,8 @@ export const LS2_SCRIPTS: Record<string, string> = {
   '[LS]adjuster': LS2 + '[LS]adjuster.luau',
   '[LS]root-security': LS2 + '[LS]root-security.luau',
   '[LS]plugins': LS2 + 'Plugins/LSplugins/[LS]plugins.luau',
-  '[LS]faces-camera': LS2 + 'Plugins/LSfaces-camera/[LS]faces-camera.luau',
+  '[LS]faces': LS2 + 'Plugins/LSfaces/[LS]faces.luau',
+  '[LS]camera': LS2 + 'Plugins/LScamera/[LS]camera.luau',
   '[LS]root-control': LS2 + 'Plugins/LScontrol/[LS]root-control.luau',
   '[LS]root-RLV': LS2 + 'Plugins/LScontrol/[LS]root-RLV.luau',
   '[LS]Xcite!': LS2 + 'Plugins/LScontrol/Xcite!-Sensations/[LS]Xcite!.luau',
@@ -89,24 +92,35 @@ export interface FurnitureOptions {
   contentsLink?: number
   /** Names of prims by link number (default "Furniture", "Prim 2", ...), for example LockGuard rings. */
   primNames?: Record<number, string>
+  /**
+   * Creator of every script, in the furniture and in its objects (llGetInventoryCreator).
+   * Default: none (NULL_KEY).
+   */
+  scriptCreator?: string
+  /** Creator of the furniture's prims (llGetCreator). Default: the owner. */
+  primCreator?: string
+  /** The experience the scripts of the objects (props) are compiled with. Default: none. */
+  objectExperience?: Experience
+  /** Count statement hits of the furniture's scripts (`script.coverage`), e.g. to measure work. */
+  coverage?: boolean
 }
 
 export interface Furniture extends LoadedLinkset {
   world: World
   /** Avatars sitting on the object, in seating order (their link numbers follow the prims). */
-  seated: Avatar[]
+  readonly seated: Avatar[]
   avatar(name: string): Avatar
   start(): void
   advance(ms: number): void
   sit(av: Avatar, link?: number): void
   stand(av: Avatar): void
-  /** Grant permission requests from seated avatars and let timers run. */
+  /** Let time pass (default 1 s): queued events, timers and forced delays run. */
   settle(ms?: number): void
   script(name: string): Script
   /** Every dialog shown to an avatar, oldest first, across all scripts. */
   dialogsFor(av: Avatar): { script: string; agent: string; message: string; buttons: string[]; channel: number }[]
   lastDialog(av: Avatar): { script: string; agent: string; message: string; buttons: string[]; channel: number }
-  /** Click a button of the last dialog shown to an avatar. */
+  /** Click a button of the last dialog shown to an avatar; the answer finishes, then 1 s passes. */
   click(av: Avatar, button: string): void
   /** Every link message sent by any script. */
   linked(): { num: number; str: string; id: string }[]
@@ -115,13 +129,12 @@ export interface Furniture extends LoadedLinkset {
   /** Key of an inventory item of the root prim. */
   itemKey(name: string): string
   /**
-   * Replace, add (text) or delete (null) an item of the contents prim, then send
-   * CHANGED_INVENTORY to the scripts in that prim, as Second Life does when an
-   * item is saved, dropped in or deleted. (rezless does not send it by itself.)
+   * Save, add (text) or delete (null) a notecard of the contents prim, as the owner
+   * does; its scripts get CHANGED_INVENTORY.
    */
   setNotecard(name: string, text: string | null): void
   setItem(name: string, type: 'animation' | 'notecard' | null): void
-  /** An avatar says a message on a channel, heard by the listens of every script (like "/5 cleanup"). */
+  /** An avatar says a message on a channel (like "/5 cleanup"); its listen handlers finish, then 1 s passes. */
   say(av: Avatar, channel: number, message: string): void
   /** Objects rezzed by the furniture (props) that still exist. */
   rezzed(): LoadedLinkset['linkset'][]
@@ -146,6 +159,13 @@ function avatarKey(): string {
   return `00000000-0000-0000-0000-${avatarCounter.toString(16).padStart(12, '0')}`
 }
 
+/** A deterministic random seed per script name (FNV-1a). */
+function seedOf(name: string): number {
+  let h = 0x811c9dc5
+  for (let i = 0; i < name.length; i++) h = Math.imul(h ^ name.charCodeAt(i), 0x01000193)
+  return (h >>> 0) || 1
+}
+
 export function stripCR(text: string): string {
   return text.replace(/\r/g, '')
 }
@@ -157,7 +177,7 @@ export function notecardFile(path: string): string {
 export async function buildFurniture(opts: FurnitureOptions): Promise<Furniture> {
   const world = new World({ startUnixTime: 1_700_000_000 })
   world.addRegion(REGION, { x: 0, y: 0 })
-  world.addAvatar({ region: REGION, key: OWNER, username: 'owner.resident', name: 'Owner Resident' })
+  world.addAvatar({ region: REGION, key: OWNER, username: 'owner.resident', name: 'Owner Resident', position: NEAR })
 
   const inventory = []
   for (const [name, text] of Object.entries(opts.notecards ?? {})) {
@@ -178,43 +198,52 @@ export async function buildFurniture(opts: FurnitureOptions): Promise<Furniture>
     }))
   }
 
+  const creator = opts.scriptCreator ? { creator: opts.scriptCreator } : {}
+  // As in Second Life: each script has its own random sequence (rezless seeds every
+  // script with 1 by default, so copies would pick the same "random" channels) and
+  // runs out of memory at the SLua limit (128 KiB) instead of growing without bound.
+  const scriptOptions = (name: string) => ({ randomSeed: seedOf(name), memoryLimit: true, ...(opts.coverage ? { coverage: true } : {}) })
   const scripts = opts.scripts.map((name) => {
     const base = name.replace(/ \d+$/, '')
     const source = opts.sources[base]
     if (!source) throw new Error(`no source for script ${name}`)
     // one spelling per file (mixed / and \ would split its coverage in two)
-    return { name, source: path.normalize(source) }
+    return { name, source: path.normalize(source), ...creator, ...scriptOptions(name) }
   })
-  const allScripts: { name: string; source: string | typeof INERT }[] = [...scripts]
-  for (const name of opts.placeholders ?? []) allScripts.push({ name, source: INERT })
+  const allScripts: { name: string; source: string | typeof INERT; creator?: string }[] = [...scripts]
+  for (const name of opts.placeholders ?? []) allScripts.push({ name, source: INERT, ...creator })
 
-  const objects: Record<string, { prims: { name: string; scripts: { name: string; source: string }[] }[] }> = {}
+  const objects: Record<string, { experience?: Experience; prims: { name: string; scripts: { name: string; source: string; creator?: string }[] }[] }> = {}
   for (const [name, inside] of Object.entries(opts.objects ?? {})) {
     objects[name] = {
-      prims: [{ name, scripts: inside.map((s) => ({ name: s, source: path.normalize(opts.sources[s]!) })) }],
+      ...(opts.objectExperience ? { experience: opts.objectExperience } : {}),
+      prims: [{ name, scripts: inside.map((s) => ({ name: s, source: path.normalize(opts.sources[s]!), ...creator })) }],
     }
   }
 
   const primCount = opts.prims ?? 1
   const contentsLink = opts.contentsLink ?? 1
-  const prims: { name: string; scripts: typeof allScripts; inventory: typeof inventory; objects?: typeof objects }[] = []
+  const prims: { name: string; scripts: typeof allScripts; inventory: typeof inventory; objects?: typeof objects; creator?: string }[] = []
   for (let i = 1; i <= primCount; i++) {
     const child = (opts.childScripts?.[i] ?? []).map((name) => {
       const source = opts.sources[name.replace(/ \d+$/, '')]
       if (!source) throw new Error(`no source for script ${name}`)
-      return { name, source: path.normalize(source) }
+      return { name, source: path.normalize(source), ...creator }
     })
     prims.push({
       name: opts.primNames?.[i] ?? (i === 1 ? 'Furniture' : `Prim ${i}`),
       scripts: i === 1 ? [...allScripts, ...child] : child,
       inventory: i === contentsLink ? inventory : [],
+      ...(opts.primCreator ? { creator: opts.primCreator } : {}),
       ...(i === 1 ? { objects } : {}),
     })
   }
 
-  const loaded = await loadLinkset({ world, region: REGION, owner: OWNER, prims, position: { x: 128, y: 128, z: 25 } })
-  const seated: Avatar[] = []
+  const loaded = await loadLinkset({ world, region: REGION, owner: OWNER, prims, position: FURNITURE_POS })
   const avatars = new Map<string, Avatar>()
+  // the avatars seated on the furniture, which rezless numbers as links after the prims
+  const seated = (): Avatar[] => loaded.linkset.sitters().map((wa) =>
+    [...avatars.values()].find((a) => a.key === wa.key) ?? { key: wa.key, name: wa.name })
 
   const all = (): Script[] => Object.values(loaded.scripts)
 
@@ -233,28 +262,18 @@ export async function buildFurniture(opts: FurnitureOptions): Promise<Furniture>
     }
   }
 
-  // Seated avatars as extra links (see the header comment).
-  for (const s of all()) {
-    s.mock('llGetNumberOfPrims', (ctx) => ctx.linkset.prims.length + seated.length)
-    s.mock('llGetLinkKey', (ctx, args) => {
-      const link = args[0] as number
-      const n = ctx.linkset.prims.length
-      if (link > n && link <= n + seated.length) return seated[link - n - 1]!.key
-      if (link === 0) return n === 1 ? ctx.linkset.prims[0]!.key : NULL_KEY
-      if (link === -4) return ctx.prim.key // LINK_THIS
-      const prim = ctx.linkset.prims.find((p) => p.linkNumber === link)
-      return prim ? prim.key : NULL_KEY
-    })
-  }
-
   let itemCounter = 0
+  // The owner edits the contents prim: rezless sends changed(CHANGED_INVENTORY) to its scripts.
   const editInventory = (name: string, item: ReturnType<typeof makeInventoryItem> | null) => {
     const prim = loaded.prims[contentsLink - 1]!
-    const i = prim.inventory.findIndex((it) => it.name === name)
-    if (i >= 0) prim.inventory.splice(i, 1)
-    if (item) prim.addInventory({ ...item, acquireTimeMs: loaded.linkset.clock.now })
-    for (const s of all()) {
-      if (s.host.linkNumber === prim.linkNumber) s.fire('changed', { changes: 0x1 }) // CHANGED_INVENTORY
+    const old = prim.inventory.find((it) => it.name === name)
+    if (!item) {
+      if (old) prim.removeInventory(name)
+    } else if (old && old.type === item.type) {
+      prim.replaceInventory(name, { key: item.key, notecardLines: item.notecardLines })
+    } else {
+      if (old) prim.removeInventory(name)
+      prim.addInventory({ ...item, acquireTimeMs: loaded.linkset.clock.now })
     }
     f.settle(2_000)
   }
@@ -262,18 +281,22 @@ export async function buildFurniture(opts: FurnitureOptions): Promise<Furniture>
   const f: Furniture = {
     ...loaded,
     world,
-    seated,
+    get seated() {
+      return seated()
+    },
     avatar(name: string): Avatar {
       let av = avatars.get(name)
       if (!av) {
         av = { key: avatarKey(), name: `${name} Resident` }
-        world.addAvatar({ region: REGION, key: av.key, username: `${name.toLowerCase()}.resident`, name: av.name })
+        world.addAvatar({ region: REGION, key: av.key, username: `${name.toLowerCase()}.resident`, name: av.name, position: NEAR })
         avatars.set(name, av)
       }
       return av
     },
     start() {
-      for (const s of all()) s.start()
+      // all scripts together, as in an object rezzed or reset in Second Life: each one
+      // gets the link messages the others send from state_entry
+      loaded.linkset.startAll()
       f.settle(2_000)
     },
     advance(ms: number) {
@@ -287,50 +310,24 @@ export async function buildFurniture(opts: FurnitureOptions): Promise<Furniture>
       } else {
         // the first prim with an enabled, free sit target (as when clicking "Sit" on the object);
         // when every sit target is taken, Second Life still seats the avatar on the object
-        // (AVsitter1 relies on this), so use a free prim without one
+        // (AVsitter1 relies on this): a free prim without one, else the root
         const free = (p: (typeof loaded.prims)[number]) => !world.avatars.some((a) => a.sittingOn === p)
         prim = loaded.prims.find((p) => p.params.sitTarget.enabled && free(p))
           ?? loaded.prims.find(free)
           ?? loaded.prims[0]!
       }
-      seated.push(av)
       if (!world.sitAvatar(wa, prim)) {
-        seated.pop()
         throw new Error(`rezless refused to seat ${av.name} on link ${prim.linkNumber}`)
       }
       f.settle()
     },
     stand(av: Avatar) {
       const wa = world.avatars.find((a) => a.key === av.key)!
-      const i = seated.findIndex((a) => a.key === av.key)
-      if (i >= 0) seated.splice(i, 1)
       world.standAvatar(wa)
       f.settle()
     },
     settle(ms = 1_000) {
-      // Advance in steps of at most 100 ms, granting permission requests of seated
-      // avatars at every step (a request made late in the period is granted too).
-      const grant = () => {
-        // avatars unseated by a script (llUnSit) stop being links
-        for (let i = seated.length - 1; i >= 0; i--) {
-          const wa = world.avatars.find((a) => a.key === seated[i]!.key)
-          if (wa && !wa.sittingOn) seated.splice(i, 1)
-        }
-        for (const s of all()) {
-          const req = s.permissionRequests.at(-1)
-          if (req && !req.answered && seated.some((a) => a.key === req.agent)) s.grantPermissions()
-        }
-      }
-      let left = ms
-      while (left > 0) {
-        grant()
-        const step = Math.min(100, left)
-        loaded.linkset.advanceTime(step)
-        left -= step
-        syncDialogs()
-      }
-      grant()
-      loaded.linkset.advanceTime(0)
+      loaded.linkset.advanceTime(ms)
       syncDialogs()
     },
     script(name: string): Script {
@@ -352,7 +349,10 @@ export async function buildFurniture(opts: FurnitureOptions): Promise<Furniture>
       if (!d.buttons.includes(button)) {
         throw new Error(`button "${button}" not in the last dialog of ${av.name} (${d.script}): ${JSON.stringify(d.buttons)}`)
       }
-      f.script(d.script).answerDialog(button, { name: av.name })
+      const s = f.script(d.script)
+      s.answerDialog(button, { name: av.name })
+      // finish the answer, including a forced delay it sleeps in (llDialog 1 s)
+      loaded.linkset.settle([s])
       f.settle()
     },
     linked() {
@@ -377,10 +377,10 @@ export async function buildFurniture(opts: FurnitureOptions): Promise<Furniture>
       }))
     },
     say(av: Avatar, channel: number, message: string) {
-      for (const s of all()) {
-        ;(s as unknown as { matchChatListens(o: object): boolean })
-          .matchChatListens({ channel, name: av.name, key: av.key, message })
-      }
+      const wa = world.avatars.find((a) => a.key === av.key)!
+      world.sendAvatarChat(wa, channel, message)
+      // finish the listen handlers, including a forced delay they sleep in (llDialog 1 s)
+      loaded.linkset.settle(all())
       f.settle()
     },
     rezzed() {
@@ -406,11 +406,12 @@ export async function buildFurniture(opts: FurnitureOptions): Promise<Furniture>
       f.settle()
     },
     broadcast(num: number, str: string, id: string) {
-      for (const s of all()) s.fire('link_message', { sender_num: loaded.prims[0]!.linkNumber, num, str, id })
+      // one llMessageLinked(LINK_SET, ...) from the root prim: every script gets it in the same frame
+      loaded.linkset.deliverLinkMessage(loaded.prims[0]!.linkNumber, -1, num, str, id)
       f.settle()
     },
     printed(name: string) {
-      return [...(f.script(name) as unknown as { printed: string[] }).printed]
+      return [...f.script(name).printed]
     },
   }
   return f

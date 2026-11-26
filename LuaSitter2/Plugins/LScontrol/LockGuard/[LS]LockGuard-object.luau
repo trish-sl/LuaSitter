@@ -23,24 +23,6 @@
 local COMM_CHANNEL = -57841689
 local comm_handle = 0
 
-local function findPrimsWithSubstring(name: string): {string}
-    local found = {}
-    local index = if ll.GetLinkNumber() ~= 0 then 1 else 0
-    local number = ll.GetNumberOfPrims() + index
-    while index <= number do
-        local key = ll.GetLinkKey(index)
-        if ll.GetAgentSize(key) == ZERO_VECTOR then
-            local prim_name = ll.GetLinkName(index)
-            if string.find(ll.ToLower(prim_name), name, 1, true) then
-                table.insert(found, prim_name)
-                table.insert(found, tostring(key))
-            end
-        end
-        index += 1
-    end
-    return found
-end
-
 LLEvents:on("on_rez", function(_start: number)
     if ll.GetStartParameter() == 0 then
         return
@@ -49,8 +31,21 @@ LLEvents:on("on_rez", function(_start: number)
 end)
 
 LLEvents:on("listen", function(_channel: number, _name: string, _id: uuid, _msg: string)
-    local found = findPrimsWithSubstring("ring")
-    table.insert(found, 1, "ATTACHPOINTS")
+    -- the prims whose name contains "ring" (not sitting avatars)
+    local found = { "ATTACHPOINTS" }
+    local index = if ll.GetLinkNumber() ~= 0 then 1 else 0
+    local number = ll.GetNumberOfPrims() + index
+    while index <= number do
+        local key = ll.GetLinkKey(index)
+        if ll.GetAgentSize(key) == ZERO_VECTOR then
+            local prim_name = ll.GetLinkName(index)
+            if string.find(ll.ToLower(prim_name), "ring", 1, true) then
+                table.insert(found, prim_name)
+                table.insert(found, tostring(key))
+            end
+        end
+        index += 1
+    end
     ll.Say(COMM_CHANNEL, table.concat(found, "|"))
     ll.ListenRemove(comm_handle)
 end)

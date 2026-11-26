@@ -28,6 +28,10 @@
   - Animation lists for [POSE]/[SYNC] are paged over the real inventory.
   - Missing helper object: reports an error instead of an LSL script error.
   - FIX: typing an empty name for a new POSE/SYNC opened the menu twice.
+  - FIX: [HELPER] from a SYNC rezzed only sitter 0's helper (the sitters were unseated
+    before their poses were asked for); they are unseated once the poses are known.
+  - FIX: sold in place (CHANGED_OWNER without a rez), "/5 cleanup" still listened to
+    the old owner. The listen is opened again for the new owner.
 ]]
 
 local HELPER_NAMES = { "LShelper", "AVhelper" }
@@ -86,29 +90,26 @@ end
 local function fmtV(v: vector): string
     return string.format("<%.5f, %.5f, %.5f>", v.x, v.y, v.z)
 end
-local function fmtR(r: quaternion): string
-    return string.format("<%.5f, %.5f, %.5f, %.5f>", r.x, r.y, r.z, r.s)
-end
 
 local function L(t: { any }, i: number): string
     local v = t[i]
     return if v == nil then "" else tostring(v)
 end
 
-local function replace(s: string, search: string, rep: string): string
-    return ll.ReplaceSubString(s, search, rep, 0)
-end
-
 local function orderButtons(b: { string }): { string }
     local out = {}
-    local n = #b
-    for _, r in { { n - 2, n }, { n - 5, n - 3 }, { n - 8, n - 6 }, { n - 11, n - 9 } } do
-        for i = math.max(r[1], 1), r[2] do
+    -- rows of three from the end: n-2..n, n-5..n-3, n-8..n-6, n-11..n-9
+    for hi = #b, #b - 9, -3 do
+        for i = math.max(hi - 2, 1), hi do
             table.insert(out, b[i])
         end
     end
     return out
 end
+
+-- constant lists for ll.ParseString2List / ParseStringKeepNulls (not built on every call)
+local NONE: { string } = {}
+local BAR = { "|" }
 
 local function owner(): string
     return tostring(ll.GetOwner())
@@ -120,10 +121,11 @@ end
 
 -- helper object to rez: "LShelper", else "AVhelper"
 local function helper_name(): string?
-    for _, n in HELPER_NAMES do
-        if ll.GetInventoryType(n) == INVENTORY_OBJECT then
-            return n
-        end
+    if ll.GetInventoryType("LShelper") == INVENTORY_OBJECT then
+        return "LShelper"
+    end
+    if ll.GetInventoryType("AVhelper") == INVENTORY_OBJECT then
+        return "AVhelper"
     end
     return nil
 end
@@ -189,10 +191,10 @@ local function convert_to_world_positions(n: number): string
     local details = ll.GetObjectDetails(ll.GetLinkKey(active_link), { OBJECT_POS, OBJECT_ROT })
     local linkpos = (details[1] or ZERO_VECTOR) :: vector
     local linkrot = (details[2] or ZERO_ROTATION) :: quaternion
-    local p = ll.ParseStringKeepNulls(HELPER_POS_ROT[n + 1] or "", { "|" }, {})
+    local p = ll.ParseStringKeepNulls(HELPER_POS_ROT[n + 1] or "", BAR, NONE)
     local target_rot = ll.Euler2Rot(lslVec(L(p, 2)) * DEG_TO_RAD) * linkrot
     local target_pos = lslVec(L(p, 1)) * linkrot + linkpos
-    return fmtV(target_pos) .. "|" .. fmtR(target_rot)
+    return fmtV(target_pos) .. "|" .. string.format("<%.5f, %.5f, %.5f, %.5f>", target_rot.x, target_rot.y, target_rot.z, target_rot.s)
 end
 
 local function calc_sit_target(script: number, target: string)
@@ -228,9 +230,9 @@ local function choice_menu(options: { string }, text: string)
         while #menu_items < number_per_page do
             table.insert(menu_items, "~")
         end
-        for _, b in { "[BACK]", "[PAGE-]", "[PAGE+]" } do
-            table.insert(menu_items, b)
-        end
+        table.insert(menu_items, "[BACK]")
+        table.insert(menu_items, "[PAGE-]")
+        table.insert(menu_items, "[PAGE+]")
     end
     ll.Dialog(ll.GetOwner(), menu_text, orderButtons(menu_items), comm_channel)
 end
@@ -258,7 +260,7 @@ end
 -- ask that sitter for its pose (90110); fresh = forget every helper too
 local function start_adjusting(sender: number, msg: string, fresh: boolean)
     active_link = if ll.GetNumberOfPrims() == 1 then 0 else sender
-    local data = ll.ParseString2List(msg, { "|" }, {})
+    local data = ll.ParseString2List(msg, BAR, NONE)
     total_scripts = int(L(data, 2))
     if fresh then
         HELPER_KEY_LIST = {}
@@ -275,10 +277,37 @@ local function start_adjusting(sender: number, msg: string, fresh: boolean)
     ll.MessageLinked(active_link, 90110, tostring(active_sitter), "")
 end
 
+-- "/5 cleanup" listen (owner only; opened again when the owner changes)
+local cleanup_listen = 0
+
+-- [HELPER] (90100): unseat the sitters once their poses are known
+local unsit_from: number? = nil -- link of the sit script that sent 90100
+local function unsit_pending()
+    local sender = unsit_from
+    if sender == nil then
+        return
+    end
+    unsit_from = nil
+    local i = ll.GetNumberOfPrims()
+    local k = ll.GetLinkKey(i)
+    while ll.GetAgentSize(k) ~= ZERO_VECTOR do
+        ll.UnSit(k)
+        i -= 1
+        k = ll.GetLinkKey(i)
+    end
+    -- the link number as upstream worked it out (after the unsit)
+    active_link = if ll.GetNumberOfPrims() == 1 then 0 else sender
+end
+
 --------------------------------------------------------------------------
 -- events
 --------------------------------------------------------------------------
 LLEvents:on("changed", function(change: number)
+    if bit32.btest(change, CHANGED_OWNER) then
+        -- FIX: upstream kept listening to the old owner after a sale in place
+        ll.ListenRemove(cleanup_listen)
+        cleanup_listen = ll.Listen(5, "", ll.GetOwner(), "cleanup")
+    end
     if bit32.btest(change, CHANGED_LINK) then
         if helper_name() then
             ll.MessageLinked(LINK_SET, 90085, "", NULL)
@@ -323,16 +352,17 @@ LLEvents:on("link_message", function(sender: number, num_: number, msg: string, 
         start_adjusting(sender, msg, false)
     elseif num_ == 90100 then
         ll.RegionSay(comm_channel, "DONEA")
-        local i = ll.GetNumberOfPrims()
-        while ll.GetAgentSize(ll.GetLinkKey(i)) ~= ZERO_VECTOR do
-            ll.UnSit(ll.GetLinkKey(i))
-            i -= 1
-        end
+        -- FIX: upstream unseated the sitters before asking for the pose (90110); the sit
+        -- scripts handled the unsit first (nobody seated: back to the first pose) and
+        -- answered with that pose, so from a SYNC only sitter 0's helper was rezzed. The
+        -- sitters are now unseated once every sit script answered (90130), or after 2 s.
         start_adjusting(sender, msg, true)
+        unsit_from = sender
+        LLTimers:once(2, unsit_pending)
     elseif num_ == 90070 and sender == active_link then
         setAt(HELPER_AV_LIST, int(msg), id)
     elseif num_ == 90130 then
-        local data = ll.ParseString2List(msg, { ">" }, {})
+        local data = ll.ParseString2List(msg, { ">" }, NONE)
         local sending_script = int(id)
         setAt(HELPER_POS_ROT, sending_script, L(data, 1) .. ">" .. "|" .. L(data, 2) .. ">")
         setAt(INVOLVED, sending_script, int(L(data, 3)))
@@ -360,6 +390,7 @@ LLEvents:on("link_message", function(sender: number, num_: number, msg: string, 
                 end
             end
             dont_move = false
+            unsit_pending()
         end
     end
     -- second, independent chain (as in AVsitter1)
@@ -382,7 +413,7 @@ LLEvents:on("link_message", function(sender: number, num_: number, msg: string, 
         print("Please place only one Adjuster in your linkset!")
         ll.RemoveInventory(ll.GetScriptName())
     elseif num_ == 90045 then
-        pose_name = L(ll.ParseStringKeepNulls(msg, { "|" }, {}), 1)
+        pose_name = L(ll.ParseStringKeepNulls(msg, BAR, NONE), 1)
     end
 end)
 
@@ -440,8 +471,8 @@ LLEvents:on("listen", function(chan: number, _name: string, uid: uuid, message: 
                 choice_menu(get_contents(INVENTORY_ANIMATION, 0), "Please choose your second animation:")
             end
         else
-            message = replace(message, "\n", "")
-            message = replace(message, "|", "")
+            message = ll.ReplaceSubString(message, "\n", "", 0)
+            message = ll.ReplaceSubString(message, "|", "", 0)
             message = ll.GetSubString(message, 1, 23)
             if message == "" then
                 ll.MessageLinked(LINK_SET, 90005, "", id)
@@ -471,7 +502,7 @@ LLEvents:on("listen", function(chan: number, _name: string, uid: uuid, message: 
         end
     elseif tostring(ll.GetOwnerKey(uid)) == owner() then
         -- messages from the helper objects
-        local data = ll.ParseString2List(message, { "|" }, {})
+        local data = ll.ParseString2List(message, BAR, NONE)
         local n = int(L(data, 2))
         local cmd = L(data, 1)
         if cmd == "REG" then
@@ -506,4 +537,4 @@ notecard_key = posCardSig()
 comm_channel = -((math.floor(ll.Frand(999999)) + 1) * 1000)
 ll.MessageLinked(LINK_SET, comm_channel, "Adjuster-Check", NULL)
 ll.Listen(comm_channel, "", NULL_KEY, "")
-ll.Listen(5, "", ll.GetOwner(), "cleanup")
+cleanup_listen = ll.Listen(5, "", ll.GetOwner(), "cleanup")

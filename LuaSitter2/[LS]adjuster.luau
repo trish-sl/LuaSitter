@@ -21,10 +21,17 @@
 
   Changes compared to [AV]adjuster
     - Script names: [AV]sitA -> [LS]sit, [AV]prop -> [LS]plugins (props,
-      sequences and favourites in one script), [AV]faces + [AV]camera ->
-      [LS]faces-camera.
-    - The DUMP chain asks [LS]plugins, [LS]faces-camera, [LS]root-RLV
-      (issue #18) and [LS]commands, in that order.
+      sequences and favourites in one script), [AV]faces -> [LS]faces,
+      [AV]camera -> [LS]camera (one copy per sitter: "[LS]camera N"). The upstream
+      [AV]faces / [AV]camera scripts are accepted too.
+    - The DUMP chain asks [LS]plugins, [LS]faces (or [AV]faces), [LS]camera
+      (or [AV]camera; "[LS]camera N" must be present for sitter N, as upstream),
+      [LS]root-RLV (issue #18) and [LS]commands, in that order.
+    - FIX: [CAMERA] [SAVE] / [CLEAR] use the camera script of the sitter being
+      adjusted ("[LS]camera" for sitter 0, "[LS]camera N" for sitter N). Upstream
+      only checked for "[AV]camera" and sent 90174 even when sitter N had no copy,
+      so nothing was saved and nothing said. Now the owner is told to add the copy;
+      without any camera script the camera is still saved as a prim property.
     - Prints a notice on every rez/start (and shows a reminder in the [NEW]
       menu) that this is a setup tool the creator can delete before the
       furniture is sold or given away. It may stay: a customer who owns it is
@@ -38,6 +45,12 @@
     - DUMP goes to chat only: the upstream web "Settings copy"
       (avsitter.com/settings.php) is not used, LuaSitter has no dump server.
     - FormatFloat uses string.format (same output as upstream).
+    - FIX: a [DUMP] while a DUMP is still being read out is ignored (two chains
+      interleaved their lines); the DUMP ends at "COPY ABOVE", or 10 s without a line.
+    - FIX: sold in place (CHANGED_OWNER without on_rez), the script resets as on rez,
+      so the /5 commands listen to the new owner.
+    - Vectors with text after a number ("<0,0,0.6x>") are read as LSL's (vector) cast
+      reads them.
 ]]
 
 local VERSION = "3.0-lua1"
@@ -53,7 +66,7 @@ local NULL = tostring(NULL_KEY)
 local function posCard(n: number?): string
     if n then
         -- per-sitter notecard: never "LSpos 1", the name Second Life gives a duplicate copy
-        return "LSpos sitter " .. tostring(n)
+        return "LSpos sitter " .. n
     end
     if ll.GetInventoryType("LSpos") ~= INVENTORY_NOTECARD and ll.GetInventoryType("AVpos") == INVENTORY_NOTECARD then
         return "AVpos"
@@ -87,11 +100,27 @@ local function int(v: any): number
     return tonumber(string.match(s, "^%s*([-+]?%d+)")) or 0
 end
 
+-- Reads a vector as LSL's (vector) cast does (like sscanf "<%f,%f,%f"): each number as far
+-- as it goes, anything after the third ignored ("<0,0,0.6x>" is <0,0,0.6>, as AVsitter).
+-- tovector alone refused text after a number, a 4th number or text after the vector
+-- (LuaSitter 3.0-lua1 read them as ZERO_VECTOR).
 local function vec(s: any): vector
     if typeof(s) == "vector" then
         return s
     end
-    return tovector(tostring(s or "")) or ZERO_VECTOR
+    local str = tostring(s or "")
+    local v = tovector(str)
+    if v ~= nil then
+        return v
+    end
+    local x, y, z = string.match(str, "^%s*<([^,]*),([^,]*),(.*)")
+    -- x, y: the comma must follow the number; z: its leading number
+    z = z and (string.match(z, "^%s*[-+]?0[xX]%x+") or string.match(z, "^%s*[-+]?%d*%.?%d+[eE][-+]?%d+") or string.match(z, "^%s*[-+]?%d*%.?%d+"))
+    local nx, ny, nz = tonumber(x), tonumber(y), tonumber(z)
+    if nx == nil or ny == nil or nz == nil then
+        return ZERO_VECTOR
+    end
+    return vector(nx, ny, nz)
 end
 
 local function rot(s: any): quaternion
@@ -135,13 +164,9 @@ local function orderButtons(b: {string}): {string}
     return out
 end
 
--- LSL (string)vector / (string)rotation format (5 decimals)
+-- LSL (string)vector format (5 decimals)
 local function lslVec(v: vector): string
     return string.format("<%.5f, %.5f, %.5f>", v.x, v.y, v.z)
-end
-
-local function lslRot(r: quaternion): string
-    return string.format("<%.5f, %.5f, %.5f, %.5f>", r.x, r.y, r.z, r.s)
 end
 
 -- round a number to single precision (LSL floats are 32-bit; SLua vectors too)
@@ -175,8 +200,10 @@ end
 --------------------------------------------------------------------------
 local helper_names = { "[LS]helper", "[AV]helper" }
 local prop_script = "[LS]plugins"            -- props (with sequences and favourites)
-local expression_script = "[LS]faces-camera" -- facial expressions and cameras
-local camera_script = expression_script
+local expression_script = "[LS]faces" -- facial expressions
+local expression_scripts = { expression_script, "[AV]faces" }
+local camera_script = "[LS]camera" -- pose cameras, "[LS]camera N" for sitter N
+local camera_scripts = { camera_script, "[AV]camera" }
 local rlv_script = "[LS]root-RLV"
 local main_script = "[LS]sit"
 
@@ -190,8 +217,33 @@ local function helperName(): string
     return helper_names[1]
 end
 
-local function isHelperName(n: string): boolean
-    return table.find(helper_names, n) ~= nil
+-- name of sitter n's camera script copy: "[LS]camera" for sitter 0, "[LS]camera N"
+local function cameraName(base: string, n: number): string
+    return if n > 0 then base .. " " .. n else base
+end
+
+-- sitter n's camera script copy in the prim ([LS]camera or upstream [AV]camera), or nil
+local function cameraScriptOf(n: number): string?
+    for _, base in camera_scripts do
+        local name = cameraName(base, n)
+        if ll.GetInventoryType(name) == INVENTORY_SCRIPT then
+            return name
+        end
+    end
+    return nil
+end
+
+-- is a camera script copy of any sitter in the prim?
+local function anyCameraScript(): boolean
+    for i = 1, ll.GetInventoryNumber(INVENTORY_SCRIPT) do
+        local name = ll.GetInventoryName(INVENTORY_SCRIPT, i)
+        for _, base in camera_scripts do
+            if name == base or startsWith(name, base .. " ") then
+                return true
+            end
+        end
+    end
+    return false
 end
 
 --------------------------------------------------------------------------
@@ -216,10 +268,6 @@ local last_text = ""
 local menu_pages = 0
 local number_per_page = 9
 local chosen_animations: {string} = {}
-
-local function owner(): string
-    return tostring(ll.GetOwner())
-end
 
 -- set sitter table entry by 0-based sitter number (ignores out of range)
 local function setAt(t: {any}, sitter: number, v: any)
@@ -254,13 +302,6 @@ end
 local function stop_all_anims(id: uuid)
     for _, anim in ll.GetAnimationList(id) do
         ll.MessageLinked(LINK_THIS, 90002, tostring(anim), tostring(id))
-    end
-end
-
-local function preview_anim(anim: string, id: string)
-    if isKey(id) then
-        stop_all_anims(K(id))
-        ll.MessageLinked(LINK_THIS, 90001, anim, id)
     end
 end
 
@@ -310,7 +351,7 @@ local function get_choices(): {string}
         local i = start
         while i < finish and i < total do
             local name = ll.GetInventoryName(invtype, i + 1)
-            if not isHelperName(name) then
+            if not table.find(helper_names, name) then -- (not the helper object)
                 table.insert(options, name)
             end
             i += 1
@@ -321,12 +362,12 @@ local function get_choices(): {string}
 end
 
 local function sitter_text(sitter: number): string
-    return " for SITTER " .. tostring(sitter)
+    return " for SITTER " .. sitter
 end
 
 local function choice_menu(options: {string}, menu_text: string)
     last_text = menu_text
-    menu_text = "\n(Page " .. tostring(menu_page + 1) .. "/" .. tostring(menu_pages) .. ")\n" .. menu_text .. "\n\n"
+    menu_text = "\n(Page " .. menu_page + 1 .. "/" .. menu_pages .. ")\n" .. menu_text .. "\n\n"
     local menu_items = {}
     if #options == 0 then
         menu_text = "\nNo items of required type in prim inventory."
@@ -348,22 +389,22 @@ local function choice_menu(options: {string}, menu_text: string)
             if charLen(item) > cutoff then
                 item = ll.GetSubString(item, 1, cutoff + 1) .. ".."
             end
-            lines[i] = tostring(i) .. "." .. item .. "\n"
+            lines[i] = i .. "." .. item .. "\n"
             total += #lines[i]
         end
         if total > 511 then
             local share = math.floor((511 - fixed) / #options)
             for i, item in options do
-                local room = share - #(tostring(i) .. ".") - #"..\n"
-                if #(tostring(i) .. "." .. item .. "\n") > share then
+                local room = share - #(i .. ".") - #"..\n"
+                if #(i .. "." .. item .. "\n") > share then
                     local n = charLen(item)
                     while n > 0 and #ll.GetSubString(item, 1, n) > room do
                         n -= 1
                     end
                     local cut = if n > 0 then ll.GetSubString(item, 1, n) else ""
-                    lines[i] = tostring(i) .. "." .. cut .. "..\n"
+                    lines[i] = i .. "." .. cut .. "..\n"
                 else
-                    lines[i] = tostring(i) .. "." .. item .. "\n"
+                    lines[i] = i .. "." .. item .. "\n"
                 end
             end
         end
@@ -385,45 +426,16 @@ local function ask_anim()
     choice_menu(get_choices(), "Choose anim" .. sitter_text(sitter_count) .. ":")
 end
 
-local function new_menu()
-    menu_page = 0
-    local menu_items = { "[BACK]", "[POSE]", "[SYNC]", "[SUBMENU]" }
-    if (SITTER_POSES[active_sitter + 1] or "") ~= "" then
-        table.insert(menu_items, "[PROP]")
-        table.insert(menu_items, "[FACE]")
-    end
-    table.insert(menu_items, "[CAMERA]")
-    ll.Dialog(K(controller), "\nWhat would you like to create?\n\n(Remember to delete " .. ll.GetScriptName() .. " and the helper before you sell or give this object.)", orderButtons(menu_items), comm_channel)
-end
-
 local function end_helper_mode()
     ll.RegionSay(comm_channel, "DONEA")
     helper_mode = false
 end
 
-local function Out(out: string)
-    print(ll.GetScriptName() .. "[" .. VERSION .. "] " .. out)
-end
-
-local function get_number_of_scripts(): number
-    local i = 1
-    while ll.GetInventoryType(main_script .. " " .. tostring(i)) == INVENTORY_SCRIPT do
-        i += 1
-    end
-    return i
-end
-
 local function convert_to_world_positions(sitter: number): string
     local target_rot = ll.Euler2Rot(rotOf(sitter) * DEG_TO_RAD) * ll.GetRot()
     local target_pos = posOf(sitter) * ll.GetRot() + ll.GetPos()
-    return lslVec(target_pos) .. "|" .. lslRot(target_rot)
-end
-
-local function remove_script(reason: string)
-    local message = "\n" .. ll.GetScriptName() .. " ==Script Removed==\n\n" .. reason
-    ll.Dialog(ll.GetOwner(), message, { "OK" }, -3675)
-    ll.InstantMessage(ll.GetOwner(), message)
-    ll.RemoveInventory(ll.GetScriptName())
+    -- (LSL (string)rotation format)
+    return lslVec(target_pos) .. "|" .. string.format("<%.5f, %.5f, %.5f, %.5f>", target_rot.x, target_rot.y, target_rot.z, target_rot.s)
 end
 
 local function back_to_menu(sitter: number)
@@ -435,15 +447,19 @@ local function done_choosing_anims()
     adding ..= "2"
     local text = {}
     for i, anim in chosen_animations do
-        text[i] = "\nSITTER " .. tostring(i - 1) .. ": " .. anim
+        text[i] = "\nSITTER " .. i - 1 .. ": " .. anim
     end
     ll.TextBox(K(controller), "\nType a menu name for " .. adding_text .. table.concat(text), comm_channel)
 end
 
 local function camera_menu()
     local text = "\nCamera:\n\n"
-    if ll.GetInventoryType(camera_script) == INVENTORY_SCRIPT then
-        text ..= "(using " .. camera_script .. " scripts)"
+    local script = cameraScriptOf(active_sitter)
+    if script then
+        text ..= "(using " .. script .. " script)"
+    elseif anyCameraScript() then
+        text ..= "(SITTER " .. active_sitter .. " has no camera script: add a copy named '"
+            .. cameraName(camera_script, active_sitter) .. "')"
     else
         text ..= "(prim property)"
     end
@@ -459,35 +475,20 @@ local function unsit_all()
     end
 end
 
-local function toggle_helper_mode()
-    helper_mode = not helper_mode
-    if helper_mode then
-        if OLD_HELPER_METHOD ~= 0 then
-            unsit_all()
-        end
-        -- (the comm_channel listen is opened once at startup, see init)
-        local helper = helperName()
-        for i = 0, #SITTERS - 1 do
-            local param = comm_channel - i
-            if #SITTERS == 1 then
-                param = comm_channel - ll.GetLinkNumber()
-            end
-            local offset = posOf(i)
-            if vector.magnitude(offset) > 10 then
-                offset = ZERO_VECTOR
-            end
-            ll.RezAtRoot(helper, ll.GetPos() + offset * ll.GetRot(), ZERO_VECTOR, ll.Euler2Rot(rotOf(i) * DEG_TO_RAD) * ll.GetRot(), param)
-        end
-    else
-        end_helper_mode()
-    end
-end
-
 --------------------------------------------------------------------------
 -- DUMP
 --------------------------------------------------------------------------
--- [LS]faces-camera answers for every sitter (the copy responsible for that sitter replies)
-local dump_scripts = { prop_script, expression_script, rlv_script, "[LS]commands" } -- [LS]commands dumps its COMMANDS line
+-- [LS]faces answers for every sitter; [LS]camera is asked only when sitter N's copy
+-- ("[LS]camera N") is present, and that copy answers (as upstream)
+local dump_scripts = { prop_script, expression_scripts[1], expression_scripts[2], camera_scripts[1], camera_scripts[2],
+    rlv_script, "[LS]commands" } -- [LS]commands dumps its COMMANDS line
+
+-- A DUMP chain is running until this time (ll.GetTime), pushed on by every line or
+-- answer, 0 once "COPY ABOVE" is said.
+-- FIX: a [DUMP] while a chain ran started a second chain whose lines interleaved with the
+-- first one's in the read-out; it is ignored now.
+local dump_busy_until = 0
+local DUMP_TIMEOUT = 10 -- s without a line: a script that never answered, the chain is over
 
 -- 90021: a script finished dumping sitter <msg>; ask the next one
 local function dump_next(msg: string, id: string)
@@ -496,17 +497,22 @@ local function dump_next(msg: string, id: string)
     -- is not a plugin (e.g. "" from the sit script).
     local start = (table.find(dump_scripts, id) or 0) + 1
     for i = start, #dump_scripts do
-        if ll.GetInventoryType(dump_scripts[i]) == INVENTORY_SCRIPT then
+        local lookfor = dump_scripts[i]
+        if table.find(camera_scripts, lookfor) then
+            lookfor = cameraName(lookfor, script_channel)
+        end
+        if ll.GetInventoryType(lookfor) == INVENTORY_SCRIPT then
             ll.MessageLinked(LINK_THIS, 90020, tostring(script_channel), dump_scripts[i])
             return
         end
     end
-    if ll.GetInventoryType(main_script .. " " .. tostring(script_channel + 1)) == INVENTORY_SCRIPT then
+    if ll.GetInventoryType(main_script .. " " .. script_channel + 1) == INVENTORY_SCRIPT then
         ll.MessageLinked(LINK_THIS, 90020, tostring(script_channel + 1), "")
     else
         Readout_Say("")
         Readout_Say("--✄--COPY ABOVE INTO \"" .. posCard() .. "\" NOTECARD--✄--")
         Readout_Say("")
+        dump_busy_until = 0
     end
 end
 
@@ -640,7 +646,7 @@ LLEvents:on("link_message", function(sender: number, num: number, msg: string, i
     if sender ~= ll.GetLinkNumber() then
         return
     end
-    local one = int(msg)
+    -- (int(msg) is read only by the messages that use it)
     if num == 90065 then
         local i = table.find(SITTERS, id)
         if i then
@@ -649,7 +655,7 @@ LLEvents:on("link_message", function(sender: number, num: number, msg: string, i
         return
     end
     if num == 90030 or num == 90032 then -- 90032: swap and return the menu (issue #140)
-        local two = int(id)
+        local one, two = int(msg), int(id)
         setAt(SITTERS, one, NULL)
         setAt(SITTERS, two, NULL)
         if OLD_HELPER_METHOD ~= 0 and helper_mode then
@@ -662,14 +668,18 @@ LLEvents:on("link_message", function(sender: number, num: number, msg: string, i
         return
     end
     if num == 90070 then
-        setAt(SITTERS, one, id)
+        setAt(SITTERS, int(msg), id)
         return
     end
     if num == 90021 then
+        dump_busy_until = ll.GetTime() + DUMP_TIMEOUT
         dump_next(msg, id)
         return
     end
     if num == 90022 then
+        if dump_busy_until > 0 then
+            dump_busy_until = ll.GetTime() + DUMP_TIMEOUT
+        end
         dump_line(msg, id)
         return
     end
@@ -677,7 +687,11 @@ LLEvents:on("link_message", function(sender: number, num: number, msg: string, i
         local data = split(msg, "|")
         local cmd = L(data, 2)
         if cmd == "[DUMP]" then
-            if id ~= owner() then
+            if ll.GetTime() < dump_busy_until then
+                return -- a DUMP is still being read out
+            end
+            dump_busy_until = ll.GetTime() + DUMP_TIMEOUT
+            if id ~= tostring(ll.GetOwner()) then
                 ll.RegionSayTo(K(id), 0, "Dumping settings to Owner")
             end
             ll.MessageLinked(LINK_THIS, 90020, "0", "")
@@ -685,7 +699,15 @@ LLEvents:on("link_message", function(sender: number, num: number, msg: string, i
             controller = L(data, 3)
             active_sitter = int(L(data, 1))
             adding = ""
-            new_menu()
+            -- the [NEW] menu
+            menu_page = 0
+            local menu_items = { "[BACK]", "[POSE]", "[SYNC]", "[SUBMENU]" }
+            if (SITTER_POSES[active_sitter + 1] or "") ~= "" then
+                table.insert(menu_items, "[PROP]")
+                table.insert(menu_items, "[FACE]")
+            end
+            table.insert(menu_items, "[CAMERA]")
+            ll.Dialog(K(controller), "\nWhat would you like to create?\n\n(Remember to delete " .. ll.GetScriptName() .. " and the helper before you sell or give this object.)", orderButtons(menu_items), comm_channel)
         elseif cmd == "[SAVE]" then
             for i = 0, #SITTERS - 1 do
                 local pose = SITTER_POSES[i + 1] or ""
@@ -694,7 +716,7 @@ LLEvents:on("link_message", function(sender: number, num: number, msg: string, i
                     local temp_pose_name = pose
                     if startsWith(pose, "P:") then
                         ptype = "POSE"
-                        temp_pose_name = ll.GetSubString(temp_pose_name, 3, -1)
+                        temp_pose_name = string.sub(temp_pose_name, 3) -- an empty name ("P:") is "", as AVsitter (not ll.GetSubString: start > end gives "P:")
                     end
                     local p, r = lslVec(posOf(i)), lslVec(rotOf(i))
                     ll.MessageLinked(LINK_THIS, 90301, tostring(i), pose .. "|" .. p .. "|" .. r .. "|")
@@ -705,19 +727,41 @@ LLEvents:on("link_message", function(sender: number, num: number, msg: string, i
         elseif cmd == "[HELPER]" then
             controller = id
             OLD_HELPER_METHOD = int(L(data, 4))
-            toggle_helper_mode()
+            -- toggle helper mode
+            helper_mode = not helper_mode
+            if helper_mode then
+                if OLD_HELPER_METHOD ~= 0 then
+                    unsit_all()
+                end
+                -- (the comm_channel listen is opened once at startup)
+                local helper = helperName()
+                for i = 0, #SITTERS - 1 do
+                    local param = comm_channel - i
+                    if #SITTERS == 1 then
+                        param = comm_channel - ll.GetLinkNumber()
+                    end
+                    local offset = posOf(i)
+                    if vector.magnitude(offset) > 10 then
+                        offset = ZERO_VECTOR
+                    end
+                    ll.RezAtRoot(helper, ll.GetPos() + offset * ll.GetRot(), ZERO_VECTOR, ll.Euler2Rot(rotOf(i) * DEG_TO_RAD) * ll.GetRot(), param)
+                end
+            else
+                end_helper_mode()
+            end
         elseif cmd == "[ADJUST]" then
             end_helper_mode()
         end
         return
     end
     if num == 90055 or num == 90056 then
+        local one = int(msg)
         local data = split(id, "|")
         setAt(SITTER_POSES, one, L(data, 1))
         setAt(POS_LIST, one, vec(L(data, 3)))
         setAt(ROT_LIST, one, vec(L(data, 4)))
         if helper_mode then
-            ll.RegionSay(comm_channel, "POS|" .. tostring(one) .. "|" .. convert_to_world_positions(one) .. "|" .. tostring(OLD_HELPER_METHOD) .. "|" .. sitterKey(one))
+            ll.RegionSay(comm_channel, "POS|" .. one .. "|" .. convert_to_world_positions(one) .. "|" .. OLD_HELPER_METHOD .. "|" .. sitterKey(one))
         end
     end
 end)
@@ -738,6 +782,11 @@ LLEvents:on("changed", function(change: number)
         end_helper_mode()
         ll.ResetScript()
     end
+    -- FIX: sold in place (no on_rez), the /5 listen stayed on the old owner: the new owner's
+    -- /5 cleanup, helper and targets were ignored, the seller's obeyed. Reset as on_rez does.
+    if bit32.band(change, CHANGED_OWNER) ~= 0 then
+        ll.ResetScript()
+    end
 end)
 
 LLEvents:on("run_time_permissions", function(_perm: number)
@@ -745,8 +794,12 @@ LLEvents:on("run_time_permissions", function(_perm: number)
         ll.PlaySound("3d09f582-3851-c0e0-f5ba-277ac5c73fb4", 1.0)
         local eye = (ll.GetCameraPos() - ll.GetPos()) / ll.GetRot()
         local at = eye + quaternion.tofwd(ll.GetCameraRot() / ll.GetRot())
-        if ll.GetInventoryType(camera_script) == INVENTORY_SCRIPT then
+        if cameraScriptOf(active_sitter) then
             ll.MessageLinked(LINK_THIS, 90174, tostring(active_sitter), lslVec(eye) .. "|" .. lslVec(at))
+        elseif anyCameraScript() then
+            -- FIX: upstream sent 90174 although no copy handles this sitter (nothing saved)
+            ll.Say(0, "Camera not saved: SITTER " .. active_sitter .. " needs its own camera script, '"
+                .. cameraName(camera_script, active_sitter) .. "'.")
         else
             ll.MessageLinked(LINK_THIS, 90011, lslVec(eye), lslVec(at))
             ll.Say(0, "Camera property saved for all sitters in prim (takes effect next sit).")
@@ -792,7 +845,8 @@ local function controller_listen(id: string, msg: string)
             back_to_menu(active_sitter)
         end
     elseif msg == "[FACE]" then
-        if ll.GetInventoryType(expression_script) == INVENTORY_SCRIPT then
+        -- the expression script in the prim ([LS]faces, or upstream [AV]faces)
+        if ll.GetInventoryType(expression_scripts[1]) == INVENTORY_SCRIPT or ll.GetInventoryType(expression_scripts[2]) == INVENTORY_SCRIPT then
             adding = msg
             choice_menu(get_choices(), "Choose your facial anim:")
         else
@@ -806,7 +860,7 @@ local function controller_listen(id: string, msg: string)
         for i = 0, ll.GetNumberOfPrims() do
             ll.SetLinkCamera(i, ZERO_VECTOR, ZERO_VECTOR)
         end
-        if ll.GetInventoryType(camera_script) == INVENTORY_SCRIPT then
+        if cameraScriptOf(active_sitter) then
             ll.MessageLinked(LINK_THIS, 90174, tostring(active_sitter), "none")
         else
             ll.Say(0, "Camera property cleared from all prims (takes effect next sit).")
@@ -832,7 +886,12 @@ local function controller_listen(id: string, msg: string)
             done_choosing_anims()
         elseif adding == "[SYNC]" or adding == "[POSE]" then
             table.insert(chosen_animations, choice)
-            preview_anim(choice, sitterKey(sitter_count))
+            -- preview the animation on that sitter
+            local sk = sitterKey(sitter_count)
+            if isKey(sk) then
+                stop_all_anims(K(sk))
+                ll.MessageLinked(LINK_THIS, 90001, choice, sk)
+            end
             sitter_count += 1
             if sitter_count > end_count then
                 done_choosing_anims()
@@ -865,7 +924,7 @@ local function controller_listen(id: string, msg: string)
             local x = 1
             for i = start, finish - 1 do
                 local anim = chosen_animations[x] or ""
-                ll.Say(0, ptype .. " Added: '" .. msg .. "' using anim '" .. anim .. "' to SITTER " .. tostring(i))
+                ll.Say(0, ptype .. " Added: '" .. msg .. "' using anim '" .. anim .. "' to SITTER " .. i)
                 ll.MessageLinked(LINK_THIS, 90300, tostring(i), prefix .. msg .. "|" .. anim .. "|" .. lslVec(posOf(i)) .. "|" .. lslVec(rotOf(i)))
                 x += 1
             end
@@ -880,7 +939,7 @@ local function helper_listen(name: string, id: uuid, msg: string)
     local n = int(L(data, 2))
     if cmd == "REG" then
         setAt(HELPER_KEY_LIST, n, tostring(id))
-        ll.RegionSay(comm_channel, "POS|" .. tostring(n) .. "|" .. convert_to_world_positions(n) .. "|" .. tostring(OLD_HELPER_METHOD) .. "|" .. sitterKey(n))
+        ll.RegionSay(comm_channel, "POS|" .. n .. "|" .. convert_to_world_positions(n) .. "|" .. OLD_HELPER_METHOD .. "|" .. sitterKey(n))
     elseif cmd == "MENU" then
         if L(data, 3) == controller then
             ll.MessageLinked(LINK_SET, 90005, "", controller .. "|" .. sitterKey(n))
@@ -914,7 +973,7 @@ LLEvents:on("listen", function(chan: number, name: string, id: uuid, msg: string
     if chan == chat_channel then
         if msg == "cleanup" then
             ll.RegionSay(comm_channel, "DONEA")
-            Out("Cleaning \"" .. ll.GetScriptName() .. "\" and \"" .. helperName() .. "\" from prim " .. tostring(ll.GetLinkNumber()))
+            print(ll.GetScriptName() .. "[" .. VERSION .. "] " .. "Cleaning \"" .. ll.GetScriptName() .. "\" and \"" .. helperName() .. "\" from prim " .. ll.GetLinkNumber())
             for _, h in helper_names do
                 if ll.GetInventoryType(h) == INVENTORY_OBJECT then
                     ll.RemoveInventory(h)
@@ -925,7 +984,7 @@ LLEvents:on("listen", function(chan: number, name: string, id: uuid, msg: string
             ll.MessageLinked(LINK_THIS, 90298, "", "")
         elseif msg == "helper" then
             if ll.GetAgentSize(ll.GetLinkKey(ll.GetNumberOfPrims())) ~= ZERO_VECTOR then
-                ll.MessageLinked(LINK_SET, 90100, "0|[HELPER]||" .. tostring(OLD_HELPER_METHOD), sitterKey(0))
+                ll.MessageLinked(LINK_SET, 90100, "0|[HELPER]||" .. OLD_HELPER_METHOD, sitterKey(0))
             end
         end
     elseif sid == controller then
@@ -942,26 +1001,31 @@ end)
 --------------------------------------------------------------------------
 -- Init (was state_entry)
 --------------------------------------------------------------------------
--- Reminds the owner on every rez or script start that this is a setup tool. It may
--- stay in sold furniture: a customer can use it to adjust and add poses.
-local function setup_tool_notice()
+do
     local name = ll.GetScriptName()
-    if ll.GetOwner() == ll.GetCreator() then
-        print("NOTICE: \"" .. name .. "\" is a setup tool for creating poses. If your customers should not edit poses, delete it (and the helper object) before you sell or give the object. Type /" .. tostring(chat_channel) .. " cleanup to remove both.")
-    else
-        print("NOTICE: this furniture contains \"" .. name .. "\", the pose setup tool. You can use it to adjust, add and save poses. It is not needed to sit; type /" .. tostring(chat_channel) .. " cleanup if you want to remove it.")
-    end
-end
-
-local function init()
-    if ll.SubStringIndex(ll.GetScriptName(), " ") ~= nil then
-        remove_script("Use only one of this script!")
+    if ll.SubStringIndex(name, " ") ~= nil then
+        -- a second copy: remove it
+        local message = "\n" .. name .. " ==Script Removed==\n\nUse only one of this script!"
+        ll.Dialog(ll.GetOwner(), message, { "OK" }, -3675)
+        ll.InstantMessage(ll.GetOwner(), message)
+        ll.RemoveInventory(name)
         return
     end
-    setup_tool_notice()
+    -- Reminds the owner on every rez or script start that this is a setup tool. It may
+    -- stay in sold furniture: a customer can use it to adjust and add poses.
+    if ll.GetOwner() == ll.GetCreator() then
+        print("NOTICE: \"" .. name .. "\" is a setup tool for creating poses. If your customers should not edit poses, delete it (and the helper object) before you sell or give the object. Type /" .. chat_channel .. " cleanup to remove both.")
+    else
+        print("NOTICE: this furniture contains \"" .. name .. "\", the pose setup tool. You can use it to adjust, add and save poses. It is not needed to sit; type /" .. chat_channel .. " cleanup if you want to remove it.")
+    end
     ll.Listen(chat_channel, "", ll.GetOwner(), "")
     comm_channel = -(int(ll.Frand(99999)) + 1) * 1000
-    for _ = 1, get_number_of_scripts() do
+    -- one entry per sit script ("[LS]sit", "[LS]sit 1", ...)
+    local count = 1
+    while ll.GetInventoryType(main_script .. " " .. count) == INVENTORY_SCRIPT do
+        count += 1
+    end
+    for _ = 1, count do
         table.insert(SITTERS, NULL)
         table.insert(POS_LIST, ZERO_VECTOR)
         table.insert(ROT_LIST, ZERO_VECTOR)
@@ -976,5 +1040,3 @@ local function init()
     -- [NEW] menu dialogs could not be answered before using [HELPER].
     ll.Listen(comm_channel, "", NULL_KEY, "")
 end
-
-init()

@@ -82,13 +82,15 @@ Extra link message numbers that switch the chains on, off, or toggle them, in ad
 
     PROPS 1
 
-LockGuard rings may be in props instead of linked prims. Put `[LS]LockGuard-object` in each prop with rings (their prim names must contain `ring`, for example `ring1`). When `[LS]plugins` rezzes a prop, `[LS]chains` asks it for its rings, and links the waiting cuffs as soon as it answers. A sitter's chains look for a ring in that sitter's own props first, then in any prop, then among the linked prims. Rings in props work with LockGuard only: LockMeister chains are drawn from linked prims.
+LockGuard rings may be in props instead of linked prims. Put `[LS]LockGuard-object` in each prop with rings (their prim names must contain `ring`, for example `ring1`). When `[LS]plugins` rezzes a prop, `[LS]chains` asks it for its rings, and links the waiting cuffs as soon as it answers. A sitter's chains look for a ring in that sitter's own props first, then in any prop, then among the linked prims. When a prop is removed, the cuffs linked to its rings move to the next ring found (another prop, or a linked prim), or are unlinked when there is none. Rings in props work with LockGuard only: LockMeister chains are drawn from linked prims.
 
 Without `PROPS 1`, props are ignored (the same as `USES_PROPS = false` in `[LS]LockGuard`).
 
 ## Rings
 
 A ring is found by its prim name: the prim named exactly like it, otherwise the first prim (lowest link number) whose name contains it. Sitting avatars are never taken for rings. Name your rings so that no ring name is part of another one's (`ring1` is part of `ring10`: the exact name still wins, but a missing `ring1` would then find `ring10`).
+
+**Rings in props (`PROPS 1`) need the exact name.** In a prop, a ring is only found by the prim named exactly as in the CHAIN line, upper and lower case included: `Ring1` or `ring1 left` is not found for `ring1`. Nothing is reported when a name doesn't match (the prop may not be rezzed yet when the notecard is read), so check the names if a chain doesn't appear.
 
 **LockMeister and shared rings.** A LockMeister chain is a particle stream from the ring prim, and a prim can show only one particle stream. So a LockMeister ring can hold one chain at a time: if two sitters' poses use the same ring, the sitter whose pose was played last gets it (the other sitter's chain to that ring is removed). Give each sitter their own rings, and don't use one ring for two cuffs in the same CHAIN line (reported). LockGuard rings have no such limit: the cuffs draw the chains, so many cuffs can be chained to one ring.
 
@@ -113,6 +115,8 @@ Menu buttons, in the `LSpos`/`AVpos` notecard (see BUTTON in the AVsitter guide)
     BUTTON Chains|90242
     BUTTON Chains On|90240
     BUTTON Chains Off|90241
+
+A BUTTON closes the menu, as in AVsitter. Add `+` after the number to keep it open: `BUTTON Chains|90242+`.
 
 Behaviour:
 

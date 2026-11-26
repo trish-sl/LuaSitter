@@ -48,8 +48,9 @@
       changed while sequences are loaded (sequence). A reset reloads all three
       modules, so the in-memory favourites are lost (upstream [AV]favs never
       reset). Before every reset the prop module sends REM_ALL (as upstream
-      [AV]prop did before its notecard reset), because after a reset the prop
-      chat channel changes and earlier props could not be controlled.
+      [AV]prop did before its notecard reset): the props of the old notecard
+      may not exist in the new one. (The prop chat channel stays the same across
+      resets: it is derived from the prim's key.)
     - Dump: the prop module answers 90020 when id == "[LS]plugins" (upstream: its
       script name "[AV]prop"), sends its 90022 lines and then 90021 with
       id = "[LS]plugins". The 90022 lines are paced by a timer (0.2 s apart, like
@@ -57,8 +58,8 @@
     - Startup chat: "N Props Ready" is only said when there are props, and
       "N Sequences Ready" only when a sequence notecard exists.
     - FAVS "Memory full" check: the script memory is shared by the three
-      modules, so the check (5.5 KB below the SLua memory limit) accounts for the
-      props and sequences loaded too.
+      modules, so the check (6.5 KB below the SLua memory limit) accounts for the
+      props and sequences loaded too, and leaves room for them to keep working.
     - Module-specific changes are listed above each module.
 ]]
 
@@ -78,11 +79,8 @@ local function isKey(s: string?): boolean
     return s ~= nil and s ~= "" and s ~= NULL and touuid(s) ~= nil
 end
 
-local function int(v: any): number
-    if type(v) == "number" then
-        return if v >= 0 then math.floor(v) else math.ceil(v)
-    end
-    local s = tostring(v or "")
+-- LSL (integer) cast of a string
+local function int(s: string): number
     local sign, hex = string.match(s, "^%s*([-+]?)0[xX](%x+)")
     if hex then
         local n = tonumber(hex, 16) or 0
@@ -91,38 +89,67 @@ local function int(v: any): number
     return tonumber(string.match(s, "^%s*([-+]?%d+)")) or 0
 end
 
-local function num(v: any): number
-    if type(v) == "number" then
-        return v
-    end
-    local s = tostring(v or "")
+-- LSL (float) cast of a string
+local function num(s: string): number
     return tonumber(string.match(s, "^%s*([-+]?%d*%.?%d+[eE][-+]?%d+)") or string.match(s, "^%s*([-+]?%d*%.?%d+)") or "") or 0
 end
 
-local function vec(s: any): vector
-    if typeof(s) == "vector" then
-        return s
+-- Reads a string the way LSL's (vector) cast does; nil when that gives no vector.
+-- tovector refuses text after the vector ("<1,2,3>// note"), a fourth number
+-- ("<0,0,0,1>") and text after a number ("<0,0,0.6x>", "<0,0,45deg>"), which LSL's cast
+-- reads (each number as far as it goes, like sscanf "<%f,%f,%f"); this reads them as
+-- AVsitter does. Only used when tovector gives nothing.
+-- FIX (LuaSitter 3.0-lua1): text after a number made the whole vector ZERO_VECTOR.
+local function toVec(s: string): vector?
+    local v = tovector(s)
+    if v ~= nil then
+        return v
     end
-    return tovector(tostring(s or "")) or ZERO_VECTOR
+    local _, lt = string.find(s, "^%s*<")
+    if not lt then
+        return nil
+    end
+    local i = lt + 1
+    local c: { number } = {}
+    for n = 1, 3 do
+        if n > 1 then
+            local _, comma = string.find(s, "^%s*,", i)
+            if not comma then
+                return nil
+            end
+            i = comma + 1
+        end
+        local _, e = string.find(s, "^%s*[-+]?0[xX]%x+", i)
+        if not e then
+            _, e = string.find(s, "^%s*[-+]?%d+%.?%d*", i)
+            if not e then
+                _, e = string.find(s, "^%s*[-+]?%.%d+", i)
+            end
+            if e then
+                e = select(2, string.find(s, "^[eE][-+]?%d+", e + 1)) or e
+            end
+        end
+        local x = if e then tonumber(string.sub(s, i, e)) else nil
+        if not x then
+            return nil
+        end
+        c[n] = x
+        i = e + 1
+    end
+    return vector(c[1], c[2], c[3])
 end
 
-local function L(t: {any}, i: number): string
-    if i < 0 then
-        i = #t + 1 + i
-    end
-    local v = t[i]
-    if v == nil then
-        return ""
-    end
-    return tostring(v)
+local function vec(s: string): vector
+    return toVec(s) or ZERO_VECTOR
+end
+
+-- llList2String of a list of strings (1-based)
+local function L(t: {string}, i: number): string
+    return t[i] or ""
 end
 
 local function startsWith(s: string, p: string): boolean
     return string.sub(s, 1, #p) == p
-end
-
-local function replace(s: string, search: string, rep: string): string
-    return ll.ReplaceSubString(s, search, rep, 0)
 end
 
 local function split(s: string, sep: string): {string}
@@ -189,6 +216,16 @@ local function Out(out: string)
     print(ll.GetScriptName() .. "[" .. version .. "] " .. out)
 end
 
+-- Highest sitter number accepted in link messages. [LS]sit only sends real sitter
+-- numbers, but a huge number (or an avatar key in a number field: int() reads its
+-- leading digits) made the modules pad their seat lists to that size and run out
+-- of memory. Messages with a sitter number above this are ignored.
+local MAX_SITTER = 255
+
+local function validSitter(s: number): boolean
+    return s >= 0 and s <= MAX_SITTER
+end
+
 local function freeMem(): string
     return tostring(ll.GetMemoryLimit() - ll.GetUsedMemory())
 end
@@ -216,15 +253,30 @@ end
 --   Changes from upstream:
 --     - 90032 (swap and return the menu, issue #140) is handled like 90030.
 --     - Fast notecard reader (sync read with async fallback).
+--     - The sitter of a 90045 is learnt from its id (the sitting avatar), not only
+--       from 90070: after a reset while seated (e.g. "[LS]sequence_settings" edited)
+--       no 90070 comes, and the seated sitters' props would stop rezzing. It is learnt
+--       only for an avatar recorded in no seat, and not for a seat waiting (up to 5 s)
+--       for its 90070 after a swap: a late 90045 from the old seat re-rezzed its props.
+--     - FIX: a prop whose script starts late (region lag) after its sitter stood or
+--       its pose changed stayed rezzed for good (its REM_INDEX was said before it
+--       listened). A REZ from a prop that was removed since its rez is answered
+--       with REM_INDEX|<id>, said to that prop only (chat protocol unchanged).
+--     - FIX: a prop rezzed again while the previous copy's script had not started yet
+--       (region lag) left two copies out when the first one started: of two copies of a
+--       prop id that say REZ, the older one (by rez time) is told REM_INDEX|<id>.
+--     - FIX: the props' chat channel is derived from the prim's key instead of drawn at
+--       random at every start, so props out when the script is reset are still removed.
+--     - FIX: the props' channel accepted SAVEPROP, REZ and DEREZ from any object;
+--       they are now ignored unless the object has the furniture's owner (or, for
+--       DEREZ, is already gone).
+--       (ATTACHED / DETACHED come from worn props, which belong to the wearer
+--       while temp-attached, so they are not checked.)
+--     - Sitter numbers above 255 in link messages are ignored (no list padding).
 --------------------------------------------------------------------------
 do
     -- Pose notecard: "LSpos" (LuaSitter name) is used when present, else "AVpos" (AVsitter name).
-    -- posCard(n) gives the name of sitter n's own notecard: "LSpos sitter N".
-    local function posCard(n: number?): string
-        if n then
-            -- per-sitter notecard: never "LSpos 1", the name Second Life gives a duplicate copy
-            return "LSpos sitter " .. tostring(n)
-        end
+    local function posCard(): string
         if ll.GetInventoryType("LSpos") ~= INVENTORY_NOTECARD and ll.GetInventoryType("AVpos") == INVENTORY_NOTECARD then
             return "AVpos"
         end
@@ -265,6 +317,9 @@ do
     local props: {Prop} = {} -- index i (1-based) is prop id i-1 on the chat protocol
     local sequential_prop_groups: {string} = {}
     local SITTERS: {string} = {} -- 1-based; SITTERS[s+1] is sitter #s
+    -- seats a 90030 / 90032 cleared, until their 90070 (SITTERS index -> ll.GetTime()
+    -- after which 90045 may teach the seat's sitter again: 5 s, e.g. a swap with an empty seat)
+    local swapping: {[number]: number} = {}
     local SITTER_POSES: {string} = {}
     local WARN = 1
     local comm_channel = 0
@@ -273,52 +328,49 @@ do
     local notecard_section = 0
     local HAVENTNAGGED = true
 
+    -- attach point, name (upper case: get_point compares upper case text), in search order
     local ATTACH_POINTS: {any} = {
-        {ATTACH_CHEST, "chest"},
-        {ATTACH_HEAD, "head"},
-        {ATTACH_LSHOULDER, "left shoulder"},
-        {ATTACH_RSHOULDER, "right shoulder"},
-        {ATTACH_LHAND, "left hand"},
-        {ATTACH_RHAND, "right hand"},
-        {ATTACH_LFOOT, "left foot"},
-        {ATTACH_RFOOT, "right foot"},
-        {ATTACH_BACK, "back"},
-        {ATTACH_PELVIS, "pelvis"},
-        {ATTACH_MOUTH, "mouth"},
-        {ATTACH_CHIN, "chin"},
-        {ATTACH_LEAR, "left ear"},
-        {ATTACH_REAR, "right ear"},
-        {ATTACH_LEYE, "left eye"},
-        {ATTACH_REYE, "right eye"},
-        {ATTACH_NOSE, "nose"},
-        {ATTACH_RUARM, "right upper arm"},
-        {ATTACH_RLARM, "right lower arm"},
-        {ATTACH_LUARM, "left upper arm"},
-        {ATTACH_LLARM, "left lower arm"},
-        {ATTACH_RHIP, "right hip"},
-        {ATTACH_RULEG, "right upper leg"},
-        {ATTACH_RLLEG, "right lower leg"},
-        {ATTACH_LHIP, "left hip"},
-        {ATTACH_LULEG, "left upper leg"},
-        {ATTACH_LLLEG, "left lower leg"},
-        {ATTACH_BELLY, "stomach"},
-        {ATTACH_LEFT_PEC, "left pectoral"},
-        {ATTACH_RIGHT_PEC, "right pectoral"},
-        {ATTACH_HUD_CENTER_2, "HUD center 2"},
-        {ATTACH_HUD_TOP_RIGHT, "HUD top right"},
-        {ATTACH_HUD_TOP_CENTER, "HUD top"},
-        {ATTACH_HUD_TOP_LEFT, "HUD top left"},
-        {ATTACH_HUD_CENTER_1, "HUD center"},
-        {ATTACH_HUD_BOTTOM_LEFT, "HUD bottom left"},
-        {ATTACH_HUD_BOTTOM, "HUD bottom"},
-        {ATTACH_HUD_BOTTOM_RIGHT, "HUD bottom right"},
-        {ATTACH_NECK, "neck"},
-        {ATTACH_AVATAR_CENTER, "avatar center"},
+        ATTACH_CHEST, "CHEST",
+        ATTACH_HEAD, "HEAD",
+        ATTACH_LSHOULDER, "LEFT SHOULDER",
+        ATTACH_RSHOULDER, "RIGHT SHOULDER",
+        ATTACH_LHAND, "LEFT HAND",
+        ATTACH_RHAND, "RIGHT HAND",
+        ATTACH_LFOOT, "LEFT FOOT",
+        ATTACH_RFOOT, "RIGHT FOOT",
+        ATTACH_BACK, "BACK",
+        ATTACH_PELVIS, "PELVIS",
+        ATTACH_MOUTH, "MOUTH",
+        ATTACH_CHIN, "CHIN",
+        ATTACH_LEAR, "LEFT EAR",
+        ATTACH_REAR, "RIGHT EAR",
+        ATTACH_LEYE, "LEFT EYE",
+        ATTACH_REYE, "RIGHT EYE",
+        ATTACH_NOSE, "NOSE",
+        ATTACH_RUARM, "RIGHT UPPER ARM",
+        ATTACH_RLARM, "RIGHT LOWER ARM",
+        ATTACH_LUARM, "LEFT UPPER ARM",
+        ATTACH_LLARM, "LEFT LOWER ARM",
+        ATTACH_RHIP, "RIGHT HIP",
+        ATTACH_RULEG, "RIGHT UPPER LEG",
+        ATTACH_RLLEG, "RIGHT LOWER LEG",
+        ATTACH_LHIP, "LEFT HIP",
+        ATTACH_LULEG, "LEFT UPPER LEG",
+        ATTACH_LLLEG, "LEFT LOWER LEG",
+        ATTACH_BELLY, "STOMACH",
+        ATTACH_LEFT_PEC, "LEFT PECTORAL",
+        ATTACH_RIGHT_PEC, "RIGHT PECTORAL",
+        ATTACH_HUD_CENTER_2, "HUD CENTER 2",
+        ATTACH_HUD_TOP_RIGHT, "HUD TOP RIGHT",
+        ATTACH_HUD_TOP_CENTER, "HUD TOP",
+        ATTACH_HUD_TOP_LEFT, "HUD TOP LEFT",
+        ATTACH_HUD_CENTER_1, "HUD CENTER",
+        ATTACH_HUD_BOTTOM_LEFT, "HUD BOTTOM LEFT",
+        ATTACH_HUD_BOTTOM, "HUD BOTTOM",
+        ATTACH_HUD_BOTTOM_RIGHT, "HUD BOTTOM RIGHT",
+        ATTACH_NECK, "NECK",
+        ATTACH_AVATAR_CENTER, "AVATAR CENTER",
     }
-    -- get_point compares upper case names: convert them once
-    for _, ap in ATTACH_POINTS do
-        ap[2] = ll.ToUpper(ap[2])
-    end
 
     -- The sit script in this prim: "[LS]sit", or the LSL "[AV]sitA" for mixed
     -- setups. nil when there is none (menu mode).
@@ -357,27 +409,57 @@ do
     end
 
     local function setSitter(s: number, v: string)
-        listSet(SITTERS, s, v)
+        if not validSitter(s) then
+            return
+        end
+        while #SITTERS < s do
+            table.insert(SITTERS, NULL)
+        end
+        SITTERS[s + 1] = v
     end
+
+    -- Props removed since they were rezzed (0-based id -> true). A late REZ from
+    -- such a prop is answered with REM_INDEX (see the listen handler).
+    local removed: {[number]: boolean} = {}
 
     local function get_point(text: string): number
         local up = ll.ToUpper(text)
-        for _, ap in ATTACH_POINTS do
-            if string.find(up, ap[2], 1, true) then
-                return ap[1]
+        for i = 1, #ATTACH_POINTS, 2 do
+            if string.find(up, ATTACH_POINTS[i + 1], 1, true) then
+                return ATTACH_POINTS[i]
             end
         end
         return 0
     end
 
-    -- New random chat channel. The listen itself is opened lazily by rez_prop
+    -- The props' chat channel. The listen itself is opened lazily by rez_prop
     -- (props are the only senders on this channel).
+    -- FIX: upstream drew a new random channel at every start, so a prop out when the
+    -- script was reset (Reset Scripts, or a reset that sends no REM_ALL) listened on the
+    -- old channel and was never removed. The channel is now derived from this prim's
+    -- key: the same across resets, different for each rezzed copy of the furniture
+    -- (same range -1000..-9998 as upstream; carried in the start parameter as before).
     local function init_channel()
         if listen_handle ~= 0 then
             ll.ListenRemove(listen_handle)
             listen_handle = 0
         end
-        comm_channel = -(int(ll.Frand(8999)) + 1000)
+        local h = tonumber(string.sub(tostring(ll.GetKey()), 1, 8), 16) or math.floor(ll.Frand(8999))
+        comm_channel = -(h % 8999 + 1000)
+    end
+
+    -- The copy of each prop that said REZ last and is current (0-based id -> its key).
+    -- See the REZ handling in the listen handler.
+    local current: {[number]: uuid} = {}
+
+    -- Is rezzer (the rezzer of a prop) this furniture (any prim of it)?
+    local function isUs(rezzer: uuid): boolean
+        local me = ll.GetKey()
+        if rezzer == me then
+            return true
+        end
+        local theirRoot = ll.GetObjectDetails(rezzer, {OBJECT_ROOT})[1]
+        return theirRoot ~= nil and theirRoot == ll.GetObjectDetails(me, {OBJECT_ROOT})[1]
     end
 
     -- index is the 0-based prop id
@@ -425,6 +507,7 @@ do
             --   - 2 digits attachment point
             --   - 1 digit prop_type
             local point = get_point(p.point)
+            removed[index] = nil
             ll.RezAtRoot(object, pos, ZERO_VECTOR, r, comm_channel * 100000 - (index * 1000 + point * 10 + ptype))
         end
     end
@@ -433,6 +516,13 @@ do
     local function send_command(command: string)
         if #props == 0 then
             return
+        end
+        -- remember which props are meant to be gone (REM_INDEX / REM_WORLD: marked
+        -- by the callers, which have the ids at hand)
+        if command == "REM_ALL" then
+            for i = 0, #props - 1 do
+                removed[i] = true
+            end
         end
         ll.RegionSay(comm_channel, command)
         ll.Say(comm_channel, command)
@@ -457,6 +547,7 @@ do
             if startsWith(p.trigger, prefix) then
                 if p.ptype ~= 3 or remove_type3 then
                     table.insert(text, tostring(i - 1))
+                    removed[i - 1] = true
                 end
             end
         end
@@ -476,6 +567,7 @@ do
             if p.trigger == sitter_pose then
                 if p.ptype ~= 3 or remove_type3 then
                     table.insert(text, tostring(i - 1))
+                    removed[i - 1] = true
                 end
             end
         end
@@ -491,6 +583,7 @@ do
         for i, p in props do
             if p.group == group then
                 table.insert(ids, tostring(i - 1))
+                removed[i - 1] = true
             end
         end
         if #ids > 0 then
@@ -562,6 +655,7 @@ do
     local function init_sitters()
         SITTERS = {}
         SITTER_POSES = {}
+        swapping = {}
         for _ = 1, get_number_of_scripts() do
             table.insert(SITTERS, NULL)
             table.insert(SITTER_POSES, "")
@@ -599,6 +693,19 @@ do
         if n == 90045 then -- play pose
             local data = split(msg, "|")
             local sitter = int(L(data, 1))
+            if not validSitter(sitter) then
+                return
+            end
+            -- the id is the sitting avatar: (re)learn it, as a reset while seated
+            -- (e.g. the sequence notecard edited) sends no new 90070. Only for an avatar
+            -- in no seat, on a seat not waiting for its 90070 after a swap: a 90045 the
+            -- old seat sent just before it handled the swap re-rezzed that seat's props
+            -- (PROP1 / ATTACHTO for the wrong avatar).
+            -- (cheapest tests first: usually the avatar is already in its seat)
+            if table.find(SITTERS, id) == nil and isKey(id)
+                and ll.GetTime() >= (swapping[sitter + 1] or 0) and main_script() then
+                setSitter(sitter, id)
+            end
             if id == getSitter(sitter) then
                 remove_sitter_props_by_pose(SITTER_POSES[sitter + 1] or "", false)
                 local given_posename = tostring(sitter) .. "|" .. L(data, 2)
@@ -610,7 +717,7 @@ do
         end
         if n == 90200 or n == 90220 then -- rez or clear prop with/without sending menu back
             local ids = split(id, "|")
-            local sitting_av_or_sitter = L(ids, -1)
+            local sitting_av_or_sitter = L(ids, #ids)
             local hasMain = main_script() ~= nil
             if not hasMain then
                 SITTERS = {sitting_av_or_sitter}
@@ -674,12 +781,17 @@ do
         if n == 90030 or n == 90032 then -- swap (90032: swap and return the menu, issue #140)
             remove_props_by_sitter(msg, false)
             remove_props_by_sitter(id, false)
-            setSitter(int(msg), NULL)
-            setSitter(int(id), NULL)
+            for _, s in {int(msg), int(id)} do
+                if validSitter(s) then
+                    setSitter(s, NULL)
+                    swapping[s + 1] = ll.GetTime() + 5
+                end
+            end
             return
         end
         if n == 90070 then -- update list of sitters
             setSitter(int(msg), id)
+            swapping[int(msg) + 1] = nil
             return
         end
         if n == 90171 or n == 90173 then -- [LS]adjuster/[LS]menu add PROP line
@@ -761,6 +873,17 @@ do
         end
         local data = split(message, "|")
         local cmd = L(data, 1)
+        -- FIX: upstream accepted these from any object on the channel (one of 9000):
+        -- another owner's object could move a prop's saved position or send fake
+        -- 90500 prop events. Props rezzed by the furniture have its owner. A prop
+        -- says DEREZ just before it dies: when it is already gone, ll.GetOwnerKey
+        -- answers its own key, which is accepted too.
+        if cmd == "SAVEPROP" or cmd == "REZ" or cmd == "DEREZ" then
+            local owner = ll.GetOwnerKey(id)
+            if owner ~= ll.GetOwner() and not (cmd == "DEREZ" and owner == id) then
+                return
+            end
+        end
         if cmd == "SAVEPROP" then
             local index = int(L(data, 2))
             local p = props[index + 1]
@@ -791,6 +914,37 @@ do
         if cmd == "ATTACHED" or cmd == "DETACHED" or cmd == "REZ" or cmd == "DEREZ" then
             local prop_index = int(L(data, 2))
             local p = props[prop_index + 1]
+            if cmd == "REZ" and p ~= nil and removed[prop_index] then
+                -- FIX: a prop whose script started after it was removed (its sitter
+                -- stood or the pose changed meanwhile) did not hear the removal and
+                -- stayed rezzed for good. Tell that prop again.
+                ll.RegionSayTo(id, comm_channel, "REM_INDEX|" .. tostring(prop_index))
+                return
+            end
+            if cmd == "REZ" and p ~= nil then
+                -- Only one copy of a prop id is meant to be out: each rez of an id
+                -- follows the removal of the previous copy. A copy whose script started
+                -- late (region lag) after the prop was rezzed again says REZ next to the
+                -- newer copy: the older of the two (by rez time) is told REM_INDEX.
+                -- Only props this furniture rezzed are tracked.
+                local cur = current[prop_index]
+                if cur ~= id then
+                    local d = ll.GetObjectDetails(id, {OBJECT_REZZER_KEY, OBJECT_REZ_TIME})
+                    if d[1] ~= nil and isUs(d[1]) then
+                        if cur then
+                            local curTime = ll.GetObjectDetails(cur, {OBJECT_REZ_TIME})[1]
+                            if curTime ~= nil then
+                                if d[2] < curTime then
+                                    ll.RegionSayTo(id, comm_channel, "REM_INDEX|" .. tostring(prop_index))
+                                    return
+                                end
+                                ll.RegionSayTo(cur, comm_channel, "REM_INDEX|" .. tostring(prop_index))
+                            end
+                        end
+                        current[prop_index] = id
+                    end
+                end
+            end
             local trigger = if p then p.trigger else ""
             local sitter = int(element(trigger, 0))
             local sitter_key = getSitter(sitter)
@@ -897,6 +1051,8 @@ end
 --     - FIX: the sound preloading during a WAIT of 2 s or more finds the next
 --       SOUND before the next WAIT (upstream always looked at the step right
 --       after the WAIT).
+--     - FIX: "/10" and up in SAY / WHISPER text are replaced before "/1".
+--     - Sitter numbers above 255 in 90070 are ignored (no list padding).
 --------------------------------------------------------------------------
 do
     local product = "LuaSitter sequence"
@@ -969,12 +1125,14 @@ do
     end
 
     local function parse_text(say: string): string
-        for i, sitter in SITTERS do
-            local sitter_name = L(ll.ParseString2List(ll.Key2Name(K(sitter)), { " " }, {}), 1)
+        -- FIX: upstream replaced "/1" before "/10", so with 11 or more sitters "/10"
+        -- became sitter 1's name followed by "0". Replace from the highest number down.
+        for i = #SITTERS, 1, -1 do
+            local sitter_name = L(ll.ParseString2List(ll.Key2Name(K(SITTERS[i])), { " " }, {}), 1)
             if sitter_name == "" then
                 sitter_name = "nobody"
             end
-            say = replace(say, "/" .. tostring(i - 1), sitter_name)
+            say = ll.ReplaceSubString(say, "/" .. tostring(i - 1), sitter_name, 0)
         end
         return say
     end
@@ -1151,7 +1309,7 @@ do
             stop_sequence(true)
         elseif n == 90070 then
             local a = int(msg)
-            if a >= 0 then
+            if validSitter(a) then
                 for i = #SITTERS + 1, a do
                     SITTERS[i] = NULL
                 end
@@ -1178,7 +1336,7 @@ do
             stop_sequence(true)
             local data = split(id, "|")
             CONTROLLER = L(data, 1)
-            CONTROLLED = L(data, -1)
+            CONTROLLED = L(data, #data)
             local seq = findSequence(msg)
             if seq then
                 start_sequence(seq)
@@ -1282,11 +1440,12 @@ end
 --     - Favourites are stored in a table keyed by "uuid..sitter#" instead of one
 --       flat list with marker strings.
 --     - 90032 (swap and return the menu, issue #140) is handled like 90030.
---     - "Memory full" limit is relative to the SLua memory limit (same 5.5 KB
---       margin upstream had below the 64 KB Mono limit); the memory is shared
---       with the other modules.
+--     - "Memory full" limit is relative to the SLua memory limit (6.5 KB below it;
+--       upstream had 5.5 KB below the 64 KB Mono limit): the memory is shared with
+--       the other modules, which must keep room to rez props and play sequences.
 --     - FIX: dialog paging ([<<] / [>>]) used the length of the whole favourites
 --       storage instead of the list being shown.
+--     - Sitter numbers above 255 in link messages are ignored (no list padding).
 --------------------------------------------------------------------------
 do
     -- index sitter#+1 -> sitter uuid (string, "" = empty seat) / pose playing
@@ -1331,9 +1490,13 @@ do
     end
 
     LLEvents:on("link_message", function(_l: number, n: number, s: string, k: string)
+        -- every message handled here is in 90030..90403
+        if n < 90030 or n > 90403 then
+            return
+        end
         if n == 90060 then -- sit
             local seat = int(s)
-            if seat < 0 then
+            if not validSitter(seat) then
                 return
             end
             pad(seat)
@@ -1344,7 +1507,7 @@ do
 
         if n == 90030 or n == 90032 then -- swap (90032: swap and return the menu)
             local a, b = int(s), int(k)
-            if a < 0 or b < 0 then
+            if not validSitter(a) or not validSitter(b) then
                 return
             end
             pad(math.max(a, b))
@@ -1356,7 +1519,7 @@ do
 
         if n == 90065 then -- unsit
             local seat = int(s)
-            if seat < 0 then
+            if not validSitter(seat) then
                 return
             end
             pad(seat)
@@ -1367,7 +1530,7 @@ do
 
         if n == 90045 then -- pose playing: remember it for each sitter
             local seat = int(s)
-            if seat < 0 then
+            if not validSitter(seat) then
                 return
             end
             pad(seat)
@@ -1381,7 +1544,7 @@ do
 
         if n == 90070 then -- permissions granted: sitter <s> is avatar <k>
             local seat = int(s)
-            if seat >= 0 and isKey(k) then
+            if validSitter(seat) and isKey(k) then
                 pad(seat)
                 Sitters[seat + 1] = k
             end
@@ -1391,7 +1554,7 @@ do
         if n == 90401 then -- add pose to favs
             ll.MessageLinked(LINK_THIS, 90005, "", k)
             -- the memory is shared with the PROP and SEQUENCE modules
-            if ll.GetUsedMemory() > ll.GetMemoryLimit() - 5536 then
+            if ll.GetUsedMemory() > ll.GetMemoryLimit() - 6656 then
                 ll.RegionSayTo(K(k), 0, "Memory full")
                 return
             end

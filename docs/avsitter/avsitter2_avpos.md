@@ -98,6 +98,8 @@ e.g.
     BUTTON Press Me|90005
 Using 90005 will also return the menu to the avatar who pressed the button.
 
+> **LuaSitter:** add `+` after the number to keep the menu open after any button: `BUTTON Chains|90242+` sends 90242 and shows the menu again. Without `+` the menu closes, as in AVsitter. (AVsitter's own scripts ignore the `+` and close the menu.)
+
 e.g.
 
     BUTTON Press Me|99|Hello
@@ -525,15 +527,19 @@ Some additional notecard commands exist _([read here for more information](avsit
 - [LROT](avsitter2_SpecialCommands_AVpos.md#lrot) - positioning buttons to work relative to the local rotation of the root prim, instead of global co-ordinates.
 - [WARN](avsitter2_SpecialCommands_AVpos.md#warn) - disable the warning when there aren't enough prims for all sitters or checks for prop permissions.
 - DFLT 0 - don't revert to the default pose when all avatars stand (unless the last pose was a SYNC pose).
-- NOWIPE - tells the scripts not to wipe sittargets in other prims (use only if you have a good reason as you may end up with prims that have unnecessary SitTargets). (LuaSitter: neither the AVsitter2 nor the LuaSitter scripts read a NOWIPE line; it is ignored.)
+- NOWIPE - tells the scripts not to wipe sittargets in other prims (use only if you have a good reason as you may end up with prims that have unnecessary SitTargets). (LuaSitter: no script reads NOWIPE, in AVsitter2 or LuaSitter, so the line has no effect.)
 
-> **Important:** Extra commands are not part of settings [DUMP] so you would need to remember to leave them at the top of your notecard. (LuaSitter: HELPER, KFM, LROT, WARN and DFLT are included in the [DUMP]; see the [LuaSitter notes](#luasitter-notes).)
+> **Important:** Extra commands are not part of settings [DUMP] so you would need to remember to leave them at the top of your notecard. (LuaSitter: the [DUMP] includes HELPER, KFM, LROT, WARN and DFLT; see the [LuaSitter notes](#luasitter-notes).)
 
 ## LuaSitter notes
 
 - The AVpos notecard format is unchanged. Every command on this page works the same in LuaSitter2.
-- **Notecard name:** LuaSitter reads a notecard named `LSpos` (preferred for new furniture) or, if there is none, `AVpos`. The content is identical, so an existing AVpos notecard can be used as it is or renamed. Keep the name `AVpos` if the furniture also has LSL plugins that read the notecard themselves.
-- **Per-sitter notecards (optional):** a notecard named `LSpos sitter 1`, `LSpos sitter 2`, ... is read as that sitter's section by `[LS]sit N`, `[LS]faces-camera` and `[LS]select`. A `SITTER N` line inside it is optional. Keep global settings (MTYPE, SET, AMENU, ...), `SITTER` lines with M/F genders, PROP lines and RLV lines in the main `LSpos` or `AVpos`. Names like `LSpos 1` or `AVpos 1` are not read: Second Life gives those names to duplicate copies (for example when a notecard is given to an object that already has one), and `LS-setup-checker` reports them as duplicates to delete.
-- **DUMP** also writes KFM, LROT, DFLT, WARN, BRAND, ROLES and ONSIT when they differ from the default, the full AMENU value, and the RLV plugin's settings. AVsitter2's DUMP left these out.
+- **Notecard name:** LuaSitter reads a notecard named `LSpos` (preferred for new furniture) or, if there is none, `AVpos`. The content is the same, so an existing AVpos notecard can be used as it is or renamed. Keep the name `AVpos` if the furniture also has LSL plugins that read the notecard themselves.
+- **Per-sitter notecards (optional):** a notecard named `LSpos sitter 1`, `LSpos sitter 2`, ... holds that sitter's section and is read by `[LS]sit N`, `[LS]faces`, `[LS]camera N` and `[LS]select`. A `SITTER N` line inside it is optional. Keep global settings (MTYPE, SET, AMENU, ...), `SITTER` lines with M/F genders, PROP lines and RLV lines in the main `LSpos` or `AVpos`. Names like `LSpos 1` or `AVpos 1` are not read: Second Life gives those names to duplicate copies, and `LS-setup-checker` reports them as duplicates to delete.
+- **DUMP** also writes KFM, LROT, DFLT, WARN, BRAND, ROLES and ONSIT when they differ from the default, the full AMENU value, and the RLV settings.
+- **BUTTON `+`:** a `+` after the link message number keeps the menu open (see [BUTTON](#button)).
+- **Long and non-Latin names:** a dialog button holds 24 bytes, which is fewer than 23 characters for Japanese, Cyrillic or emoji names. Such pose, menu, button and seat names are shortened on the button only; the full name is still used for the pose, the link messages and DUMP.
+- **After a notecard save:** avatars who are already seated get their pose and menu back when the notecard is saved, a sit script is added or removed, or the scripts are reset.
+- **Notecard too big:** if the notecard has more lines than the memory of `[LS]sit`, `[LS]faces` or `[LS]camera` holds, that script stops reading there and tells the owner the line number.
 - The `SEQUENCE` command reads sequences (in `[LS]plugins`) from `[LS]sequence_settings`, or `[AV]sequence_settings` if that is the notecard you have.
-- **Checking the notecard:** `LS-setup-checker` **NOTECARD** lists the lines that the scripts ignore or misread, with their line numbers (see [Troubleshooting: notecard check](../luasitter/troubleshooting.md)). The sit scripts themselves do not report notecard problems.
+- **Checking the notecard:** `LS-setup-checker` **NOTECARD** lists the lines that the scripts ignore or misread, with their line numbers (see [Troubleshooting: notecard check](../luasitter/troubleshooting.md)).

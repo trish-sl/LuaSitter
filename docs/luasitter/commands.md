@@ -1,6 +1,6 @@
 # Chat commands and arrow keys (`[LS]commands`)
 
-`[LS]commands` is an optional LuaSitter2 plugin. With it, a sitter can open menus and change poses with chat commands, for example from gestures bound to function keys. In the adjust menu they can also move their pose with the arrow keys. Without the plugin nothing changes: furniture without it works exactly as before.
+`[LS]commands` is an optional LuaSitter2 plugin. With it, a sitter can open menus and change poses with chat commands, for example from gestures bound to function keys. In the adjust menu they can also move their pose with the arrow keys. Furniture without the plugin works as usual.
 
 ## Setting it up
 
@@ -51,14 +51,14 @@ With **Keys** on, each key press moves your pose by 0.01 m or turns it by 1°, t
 | Shift + Left / Right arrow | turn around Z | turn around Z |
 | PgUp / PgDn | Z + / Z - | turn around X |
 
-Second Life only tells scripts about Shift together with Left / Right (strafing), so Shift does nothing special with the other keys. The axes are those of the furniture, as with the X+ ... Z- buttons. Use **[SAVE]** to keep the new position. The keys are given back when you press **Keys** again, say `/1888 keys`, leave the menu with **[BACK]**, stand up, or press no key for 60 seconds.
+Second Life only tells scripts about Shift together with Left / Right (strafing), so Shift does nothing special with the other keys. The axes are those of the furniture, as with the X+ ... Z- buttons. Use **[SAVE]** to keep the new position. The keys are given back when you press **Keys** again, say `/1888 keys`, leave the menu with **[BACK]**, stand up, or press no key for 60 seconds. Only one sitter at a time can use the keys: when another sitter turns them on, you are told that your keys are off.
 
 ## What a command may do
 
 Commands never do more than the menus would allow:
 
 - With `[LS]root-security`, every command needs menu access, and `menu` is handled exactly like a touch.
-- In RLV furniture (`[LS]root-RLV`), commands other than `menu` only work for a sitter in a dominant seat (`ROLES`). A captive uses the menu, as before.
+- In RLV furniture (`[LS]root-RLV`), commands other than `menu` only work for a sitter in a dominant seat (`ROLES`). A captive uses the menu.
 - `adjust` and `keys` follow `AMENU`; `swap` follows `SWAP`, `ONSIT ASK` and `[LS]select`.
 - There is no "stand up" command: unseating by script would get around RLV restrictions.
 

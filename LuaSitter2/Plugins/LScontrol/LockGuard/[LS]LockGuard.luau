@@ -94,16 +94,6 @@ local function K(s: string?): uuid
     return touuid(s or "") or NULL_KEY
 end
 
--- key of the first ring prim with that name
-local function ringKey(name: string): string?
-    for i = 1, #ring_prims - 1, 2 do
-        if ring_prims[i] == name then
-            return ring_prims[i + 1]
-        end
-    end
-    return nil
-end
-
 local function goChain(new_links: {string})
     for i = 1, #links, 2 do
         if not table.find(new_links, links[i]) then
@@ -111,35 +101,20 @@ local function goChain(new_links: {string})
         end
     end
     for i = 1, #new_links, 2 do
-        local key = ringKey(new_links[i + 1] or "")
-        if key then
-            ll.Whisper(LOCKGUARD_CHANNEL, "lockguard " .. avatar .. " " .. new_links[i] .. " link " .. key .. " " .. CHAIN_PARAMETERS)
+        -- the key of the first ring prim with that name
+        local name = new_links[i + 1] or ""
+        for j = 1, #ring_prims - 1, 2 do
+            if ring_prims[j] == name then
+                ll.Whisper(LOCKGUARD_CHANNEL, "lockguard " .. avatar .. " " .. new_links[i] .. " link " .. ring_prims[j + 1] .. " " .. CHAIN_PARAMETERS)
+                break
+            end
         end
     end
     links = new_links
 end
 
-local function findPrimsWithSubstring(name: string): {string}
-    local found = {}
-    local index = if ll.GetLinkNumber() ~= 0 then 1 else 0
-    local number = ll.GetNumberOfPrims() + index
-    while index <= number do
-        local key = ll.GetLinkKey(index)
-        -- FIX: skip sitting avatars (they are link numbers too)
-        if ll.GetAgentSize(key) == ZERO_VECTOR then
-            local prim_name = ll.GetLinkName(index)
-            if string.find(ll.ToLower(prim_name), name, 1, true) then
-                table.insert(found, prim_name)
-                table.insert(found, tostring(key))
-            end
-        end
-        index += 1
-    end
-    return found
-end
-
 LLEvents:on("link_message", function(sender: number, num: number, msg: string, id: string)
-    if sender ~= ll.GetLinkNumber() then
+    if (num ~= 90045 and num ~= 90065 and num ~= 90500) or sender ~= ll.GetLinkNumber() then
         return
     end
 
@@ -173,7 +148,22 @@ LLEvents:on("link_message", function(sender: number, num: number, msg: string, i
             local chains = POSES[POSE_NAME] or POSES["*"]
             local new_links: {string} = if chains then ll.CSV2List(chains) else {}
             if not USES_PROPS then
-                ring_prims = findPrimsWithSubstring("ring")
+                -- the prims whose name contains "ring": name, key, name, key...
+                ring_prims = {}
+                local index = if ll.GetLinkNumber() ~= 0 then 1 else 0
+                local number = ll.GetNumberOfPrims() + index
+                while index <= number do
+                    local key = ll.GetLinkKey(index)
+                    -- FIX: skip sitting avatars (they are link numbers too)
+                    if ll.GetAgentSize(key) == ZERO_VECTOR then
+                        local prim_name = ll.GetLinkName(index)
+                        if string.find(ll.ToLower(prim_name), "ring", 1, true) then
+                            table.insert(ring_prims, prim_name)
+                            table.insert(ring_prims, tostring(key))
+                        end
+                    end
+                    index += 1
+                end
             end
             goChain(new_links)
         elseif id == avatar then

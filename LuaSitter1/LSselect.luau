@@ -72,23 +72,15 @@ local function L(t: { any }, i: number): string
     return if v == nil then "" else tostring(v)
 end
 
-local function replace(s: string, search: string, rep: string): string
-    return ll.ReplaceSubString(s, search, rep, 0)
-end
-
 local function orderButtons(b: { string }): { string }
     local out = {}
-    local n = #b
-    for _, r in { { n - 2, n }, { n - 5, n - 3 }, { n - 8, n - 6 }, { n - 11, n - 9 } } do
-        for i = math.max(r[1], 1), r[2] do
+    -- rows of three from the end: n-2..n, n-5..n-3, n-8..n-6, n-11..n-9
+    for hi = #b, #b - 9, -3 do
+        for i = math.max(hi - 2, 1), hi do
             table.insert(out, b[i])
         end
     end
     return out
-end
-
-local function randomChannel(): number
-    return -(math.floor(ll.Frand(2147483646)) + 1)
 end
 
 local function readNotecard(name: string, onLine: (string, number) -> (), onDone: (number) -> ())
@@ -203,7 +195,7 @@ local function menu(av: string)
             -- a seat taken by someone else (named only when that matters)
             local avname = if select_type == 0 and not SYNCS[i] and av ~= SITTERS[i] then ll.Key2Name(K(SITTERS[i])) else ""
             if avname ~= "" then
-                table.insert(menu_buttons, "⊘" .. ll.GetSubString(replace(avname, " Resident", " "), 1, 12))
+                table.insert(menu_buttons, "⊘" .. ll.GetSubString(ll.ReplaceSubString(avname, " Resident", " ", 0), 1, 12))
             else
                 table.insert(menu_buttons, BUTTONS[i])
             end
@@ -270,10 +262,10 @@ end)
 
 LLEvents:on("link_message", function(_sender: number, num_: number, msg: string, id: string)
     if num_ == 90045 then
-        local data = ll.ParseStringKeepNulls(msg, { "|" }, {})
         local index = table.find(SITTERS, id)
         if index then
-            SYNCS[index] = string.sub(L(data, 1), 1, 2) == "S:"
+            -- the pose name (before the first "|") starts with "S:" exactly when msg does
+            SYNCS[index] = string.sub(msg, 1, 2) == "S:"
         end
     elseif num_ == 90065 then
         menu_page[id] = nil
@@ -297,6 +289,10 @@ end)
 --------------------------------------------------------------------------
 -- notecard
 --------------------------------------------------------------------------
+-- constant lists for ll.ParseString2List (not built again for every line)
+local CARD_SEPS = { " | ", " |", "| ", "|" }
+local NONE: { string } = {}
+
 local function onLine(raw: string, _lineNo: number)
     local data = raw
     local p = ll.SubStringIndex(data, "◆")
@@ -313,7 +309,7 @@ local function onLine(raw: string, _lineNo: number)
         command = ll.GetSubString(data, 1, -2)
         rest = data
     end
-    local parts = ll.ParseString2List(rest, { " | ", " |", "| ", "|" }, {})
+    local parts = ll.ParseString2List(rest, CARD_SEPS, NONE)
     local part0 = L(parts, 1)
     if command == "SITTER" then
         reading_notecard_section = int(part0)
@@ -360,7 +356,7 @@ end
 --------------------------------------------------------------------------
 -- init (state_entry)
 --------------------------------------------------------------------------
-menu_channel = randomChannel()
+menu_channel = -(math.floor(ll.Frand(2147483646)) + 1)
 menu_handle = ll.Listen(menu_channel, "", NULL_KEY, "")
 ll.ListenControl(menu_handle, false)
 for i = 0, get_number_of_scripts() - 1 do

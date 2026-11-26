@@ -38,6 +38,11 @@
     whether the setup is LuaSitter, AVsitter or a MIXED one, and flags
     duplicate "LSpos N" / "AVpos N" notecards.
   - Notecards are read with the fast reader (GetNotecardLineSync).
+  - REPORT cuts a line too long for chat on a character boundary.
+  - NOTECARD stops with a message at the line where the memory runs out instead of
+    crashing: at most 1000 menu entries per SITTER section, and room is kept for the
+    next growth of a section's tables. The "SYNC in every section" check is skipped
+    then (the sections after that line were not read).
 ]]
 
 local VERSION = "3.0-lua1"
@@ -46,21 +51,6 @@ local SCRIPT = ll.GetScriptName()
 --------------------------------------------------------------------------
 -- helpers
 --------------------------------------------------------------------------
-
-local function L(t: {any}, i: number): string
-    if i < 0 then
-        i = #t + 1 + i
-    end
-    local v = t[i]
-    if v == nil then
-        return ""
-    end
-    return tostring(v)
-end
-
-local function startsWith(s: string, p: string): boolean
-    return string.sub(s, 1, #p) == p
-end
 
 local function randomChannel(): number
     return -(math.floor(ll.Frand(2147483520)) + 1)
@@ -122,6 +112,13 @@ local function Owner_Say(say: string)
     print(SCRIPT .. ": " .. say)
 end
 
+-- the lines that start a check
+local function beginCheck(title: string)
+    Owner_Say(" ")
+    Owner_Say("================================")
+    Owner_Say(title)
+end
+
 local function inUtilitiesBox(): boolean
     return ll.SubStringIndex(ll.GetObjectName(), "Utilities") ~= nil
 end
@@ -154,6 +151,13 @@ end
 
 local function completeText(last: boolean): string
     return if last then "Check complete, removing script." else "Check complete."
+end
+
+-- the lines that end a check
+local function endCheck(last: boolean)
+    Owner_Say(completeText(last))
+    Owner_Say("================================")
+    Owner_Say(" ")
 end
 
 -- wait for the owner's answer to a dialog on `chan`, or time out after `secs` seconds
@@ -201,10 +205,8 @@ local function checkPerms()
     local copy_trans_count = 0
     local copy_count = 0
     local trans_count = 0
-    Owner_Say(" ")
-    Owner_Say("================================")
+    beginCheck("Checking NEXT_OWNER permissions of ANIMATIONS.")
     local total = ll.GetInventoryNumber(INVENTORY_ANIMATION)
-    Owner_Say("Checking NEXT_OWNER permissions of ANIMATIONS.")
     for i = 1, total do
         local item = ll.GetInventoryName(INVENTORY_ANIMATION, i)
         local perms = ll.GetInventoryPermMask(item, MASK_NEXT)
@@ -223,9 +225,7 @@ local function checkPerms()
     Owner_Say(tostring(trans_count) .. " anims are TRANSFER")
     Owner_Say(tostring(copy_count) .. " anims are COPY.")
     Owner_Say(tostring(copy_trans_count) .. " anims are COPY-TRANSFER!")
-    Owner_Say(completeText(isLastStep()))
-    Owner_Say("================================")
-    Owner_Say(" ")
+    endCheck(isLastStep())
 end
 
 --------------------------------------------------------------------------
@@ -257,9 +257,7 @@ local function checkAnims(onDone: () -> ())
         onDone()
         return
     end
-    Owner_Say(" ")
-    Owner_Say("================================")
-    Owner_Say("Checking for missing or unused anims.")
+    beginCheck("Checking for missing or unused anims.")
 
     -- anim name -> true when used in a variable-speed submenu (anywhere)
     local used: {[string]: boolean} = {}
@@ -279,9 +277,7 @@ local function checkAnims(onDone: () -> ())
     end
 
     local function finish()
-        Owner_Say(completeText(last))
-        Owner_Say("================================")
-        Owner_Say(" ")
+        endCheck(last)
         onDone()
     end
 
@@ -311,7 +307,7 @@ local function checkAnims(onDone: () -> ())
                 used[anim] = used[anim] or is_variable_speed_submenu
             end
         elseif command == "MENU" or command == "SITTER" then
-            is_variable_speed_submenu = (command == "MENU" and L(parts, -1) == "V")
+            is_variable_speed_submenu = (command == "MENU" and parts[#parts] == "V")
         end
     end
 
@@ -397,11 +393,28 @@ for _, c in { "SITTER", "MTYPE", "ETYPE", "SELECT", "WARN", "SWAP", "AMENU", "HE
     NUMERIC_COMMANDS[c] = true
 end
 
--- lines only a plugin reads, from the notecard in its own prim: one of its scripts must be here
+-- is one of these scripts, or a numbered copy of one ("[LS]camera 1"), in this prim?
+local function hasScript(names: {string}): boolean
+    for _, n in names do
+        if ll.GetInventoryType(n) == INVENTORY_SCRIPT then
+            return true
+        end
+    end
+    for i = 1, ll.GetInventoryNumber(INVENTORY_SCRIPT) do
+        local base = string.match(ll.GetInventoryName(INVENTORY_SCRIPT, i), "^(.-) %d+$")
+        if base and table.find(names, base) then
+            return true
+        end
+    end
+    return false
+end
+
+-- lines only a plugin reads, from the notecard in its own prim: one of its scripts (or a
+-- numbered copy, "[LS]camera 1") must be here. The first name is the one suggested.
 local NEEDS: {[string]: {string}} = {
     PROP = { "[LS]plugins", "[AV]prop" },
-    ANIM = { "[LS]faces-camera", "[AV]faces" },
-    CAMERA = { "[LS]faces-camera", "[AV]camera" },
+    ANIM = { "[LS]faces", "[AV]faces" },
+    CAMERA = { "[LS]camera", "[AV]camera" },
     COMMANDS = { "[LS]commands" },
     LMSOURCE = { "[LS]menu", "[AV]menu" },
 }
@@ -434,10 +447,11 @@ local function toVec(s: string): vector?
         return v
     end
     local x, y, z = string.match(s, "^%s*<([^,>]*),([^,>]*),([^,>]*)")
-    if x == nil or y == nil or z == nil or tonumber(x) == nil or tonumber(y) == nil or tonumber(z) == nil then
+    local nx, ny, nz = tonumber(x), tonumber(y), tonumber(z)
+    if nx == nil or ny == nil or nz == nil then
         return nil
     end
-    return vector(tonumber(x) or 0, tonumber(y) or 0, tonumber(z) or 0)
+    return vector(nx, ny, nz)
 end
 
 -- number of sit scripts: "[LS]sit", "[LS]sit 1"... (or "[AV]sitA", "[AV]sitA 1"...)
@@ -463,9 +477,7 @@ local function checkNotecard(onDone: () -> ())
         onDone()
         return
     end
-    Owner_Say(" ")
-    Owner_Say("================================")
-    Owner_Say("Checking the pose notecards line by line.")
+    beginCheck("Checking the pose notecards line by line.")
 
     local sitters = sitScriptCount()
     -- the main notecard, then the per-sitter cards [LS]sit reads ("LSpos sitter 1" and up)
@@ -482,9 +494,15 @@ local function checkNotecard(onDone: () -> ())
 
     local problems = 0
     local missingScript: {[string]: boolean} = {}
-    -- per section: menu entry -> line, name before the 23-character cut, SYNC entries
+    -- per section: menu entry -> line, name before the 23-character cut (kept only for
+    -- names longer than 23 characters, to save memory), SYNC entries
     local names: {[number]: {[string]: number}} = {}
     local origs: {[number]: {[string]: string}} = {}
+    local full = false -- stopped: not enough memory to check further
+    -- per section: entries in names, origs and syncs. More than 1000 menu entries in
+    -- one section is far more than a sit script can hold (the cap was 1000 entries over
+    -- all sections together: 5 sitters x 210 poses were refused)
+    local counts: {[number]: {number}} = {}
     local syncs: {[number]: {[string]: string}} = {}
     local card = ""
     local section = 0
@@ -495,7 +513,32 @@ local function checkNotecard(onDone: () -> ())
         Owner_Say(card .. " line " .. tostring(lineNo) .. ": " .. text)
     end
 
+    local function stopFull(lineNo: number)
+        full = true
+        problem(lineNo, "not enough memory to check this notecard further; the lines from here on were not checked")
+    end
+
+    -- Bytes one more entry in a table of c entries needs at once. A table full at 2^k
+    -- entries is rebuilt at twice that size in one allocation (2^(k+1) nodes of 32
+    -- bytes) while the old one is still held, which the 6000-byte margin alone does not
+    -- foresee for a big section. Each section has its own tables (names, origs, syncs).
+    local function growBytes(c: number): number
+        if c > 0 and bit32.band(c, c - 1) == 0 then
+            return c * 64
+        end
+        return 0
+    end
+
     local function onLine(raw: string, lineNo: number)
+        if full then
+            return
+        end
+        -- a notecard too big for this script's memory: say where the check stopped
+        -- instead of running out of memory
+        if ll.GetFreeMemory() < 6000 then
+            stopFull(lineNo)
+            return
+        end
         local data = raw
         local diamond = ll.SubStringIndex(data, "◆")
         if diamond then
@@ -556,12 +599,11 @@ local function checkNotecard(onDone: () -> ())
             problem(lineNo, command .. " '" .. part0 .. "' is not a number (read as 0)")
         end
         local need = NEEDS[family]
-        if need and not missingScript[family] and ll.GetInventoryType(need[1]) ~= INVENTORY_SCRIPT
-            and (need[2] == nil or ll.GetInventoryType(need[2]) ~= INVENTORY_SCRIPT) then
+        if need and not missingScript[family] and not hasScript(need) then
             missingScript[family] = true
             problem(lineNo, family .. " lines need the script '" .. need[1] .. "' in this prim")
         end
-        -- only [LS]faces-camera's ANIM / CAMERA lines are read from a per-sitter card
+        -- only the ANIM / CAMERA lines ([LS]faces, [LS]camera) are read from a per-sitter card
         local perSitterOk = family == "ANIM" or family == "CAMERA"
         if need and card ~= NOTECARD_BASENAME and not perSitterOk then
             problem(lineNo, family .. " lines are only read from " .. NOTECARD_BASENAME .. " (ignored here)")
@@ -600,17 +642,45 @@ local function checkNotecard(onDone: () -> ())
             local before = origs[section] or {}
             names[section] = known
             origs[section] = before
-            if before[entry] ~= nil and before[entry] ~= part0 then
-                problem(lineNo, "'" .. part0 .. "' is cut to 23 characters and then has the same name as line "
-                    .. tostring(known[entry]))
-            elseif before[entry] == nil then
-                known[entry] = lineNo
-                before[entry] = part0
+            local count = counts[section] or {0, 0, 0}
+            counts[section] = count
+            local isNew = known[entry] == nil
+            local newSync = command == "SYNC" and (syncs[section] or {})[cut] == nil
+            if isNew or newSync then
+                local bytes = 0
+                if isNew then
+                    bytes = growBytes(count[1])
+                    if part0 ~= cut then
+                        bytes = math.max(bytes, growBytes(count[2]))
+                    end
+                end
+                if newSync then
+                    bytes = math.max(bytes, growBytes(count[3]))
+                end
+                if (isNew and count[1] >= 1000) or ll.GetFreeMemory() < 6000 + bytes then
+                    stopFull(lineNo)
+                    return
+                end
             end
-            if command == "SYNC" then
+            if not isNew then
+                -- the earlier name: kept when it was cut, else it is the cut name itself
+                if (before[entry] or cut) ~= part0 then
+                    problem(lineNo, "'" .. part0 .. "' is cut to 23 characters and then has the same name as line "
+                        .. tostring(known[entry]))
+                end
+            else
+                known[entry] = lineNo
+                count[1] += 1
+                if part0 ~= cut then
+                    before[entry] = part0
+                    count[2] += 1
+                end
+            end
+            if newSync then
                 local s = syncs[section] or {}
                 syncs[section] = s
-                s[cut] = s[cut] or card .. " line " .. tostring(lineNo)
+                s[cut] = card .. " line " .. tostring(lineNo)
+                count[3] += 1
             end
         end
         if command == "POSE" or command == "SYNC" then
@@ -630,14 +700,24 @@ local function checkNotecard(onDone: () -> ())
     end
 
     local function finish()
-        -- a SYNC pose needs a SYNC line of the same name in every sitter's section
-        if sitters > 1 then
-            local seenSync: {[string]: boolean} = {}
+        -- a SYNC pose needs a SYNC line of the same name in every sitter's section.
+        -- Not when the check stopped early (not enough memory): the sections after that
+        -- line were not read, and every SYNC would be reported missing there. Each name
+        -- is reported once, from the first section that has it (no extra table: the
+        -- memory may be nearly full here).
+        if sitters > 1 and not full then
             for s = 0, sitters - 1 do
                 local list: {[string]: string} = syncs[s] or {}
                 for name, where in list do
-                    if not seenSync[name] then
-                        seenSync[name] = true
+                    local first = true
+                    for o = 0, s - 1 do
+                        local other = syncs[o]
+                        if other ~= nil and other[name] ~= nil then
+                            first = false
+                            break
+                        end
+                    end
+                    if first then
                         local lacking = {}
                         for o = 0, sitters - 1 do
                             local other = syncs[o]
@@ -658,9 +738,7 @@ local function checkNotecard(onDone: () -> ())
         else
             Owner_Say(tostring(problems) .. " problem(s) found.")
         end
-        Owner_Say(completeText(last))
-        Owner_Say("================================")
-        Owner_Say(" ")
+        endCheck(last)
         onDone()
     end
 
@@ -687,6 +765,7 @@ local disclaimer = "This script will inspect your object and say a report in cha
 local start_message = "Preparing info, please wait..."
 local end_message = "Inspection complete! Copy the report above from chat. Script removed."
 local product = "LuaSitter setup checker"
+local TITLE = product .. " " .. VERSION .. "\n\n" -- dialog heading
 
 -- the report is valid when one of these is in the prim
 local allowed_products = { "LSpos", "AVpos", "[LS]menu", "[LS]object", "[AV]menu", "[AV]object" }
@@ -699,7 +778,8 @@ local item_ints = { INVENTORY_TEXTURE, INVENTORY_SOUND, INVENTORY_LANDMARK, INVE
 
 -- core script names (copies "<name> N" count too); "[LS]helper" / "[AV]helper" are the
 -- helper objects, "[LS]helperscript" / "[AV]helperscript" their scripts
-local LS_NAMES = { "[LS]sit", "[LS]plugins", "[LS]adjuster", "[LS]helper", "[LS]helperscript", "[LS]faces-camera", "[LS]menu",
+local LS_NAMES = { "[LS]sit", "[LS]plugins", "[LS]adjuster", "[LS]helper", "[LS]helperscript", "[LS]faces", "[LS]camera",
+    "[LS]menu",
     "[LS]select", "[LS]root", "[LS]root-security", "[LS]root-RLV", "[LS]root-control", "[LS]object", "[LS]LockGuard",
     "[LS]LockMeister", "[LS]Xcite!", "[LS]commands", "[LS]chains", "[LS]options" }
 local AV_NAMES = { "[AV]sitA", "[AV]sitB", "[AV]prop", "[AV]adjuster", "[AV]helper", "[AV]helperscript", "[AV]faces", "[AV]camera",
@@ -708,7 +788,7 @@ local AV_NAMES = { "[AV]sitA", "[AV]sitB", "[AV]prop", "[AV]adjuster", "[AV]help
 
 local function matchesCore(name: string, list: {string}): boolean
     for _, base in list do
-        if name == base or (startsWith(name, base .. " ") and string.match(string.sub(name, #base + 2), "^%d+$")) then
+        if name == base or (string.sub(name, 1, #base + 1) == base .. " " and string.match(string.sub(name, #base + 2), "^%d+$")) then
             return true
         end
     end
@@ -777,9 +857,14 @@ local function add_out(say: string, force: boolean)
     if #cache + #say > 900 then
         flush_out()
     end
-    -- a single over-long line is cut to the chat limit
+    -- a single over-long line is cut to the chat limit, on a character boundary (before:
+    -- string.sub counted bytes and could cut a multi-byte character in two)
     if #say > 1000 then
-        say = string.sub(say, 1, 1000)
+        local cut = 1000
+        while cut > 0 and bit32.band(string.byte(say, cut + 1), 0xC0) == 0x80 do
+            cut -= 1 -- the next byte continues a character: cut before that character
+        end
+        say = string.sub(say, 1, cut)
     end
     cache ..= say
     if force then
@@ -822,7 +907,7 @@ end
 local function reportRun(menu_channel: number)
     cache = ""
 
-    ll.Dialog(ll.GetOwner(), product .. " " .. VERSION .. "\n\n" .. start_message, { "OK" }, menu_channel)
+    ll.Dialog(ll.GetOwner(), TITLE .. start_message, { "OK" }, menu_channel)
     print(start_message)
 
     add_out("Share this info to get help with your LuaSitter/AVsitter build!\n", false)
@@ -915,7 +1000,7 @@ local function checkReport()
             remove_script()
         end
     end, remove_script)
-    ll.Dialog(ll.GetOwner(), product .. " " .. VERSION .. "\n\n" .. disclaimer, { "OK" }, menu_channel)
+    ll.Dialog(ll.GetOwner(), TITLE .. disclaimer, { "OK" }, menu_channel)
 end
 
 --------------------------------------------------------------------------
@@ -965,8 +1050,8 @@ local function showChooser()
             ll.RemoveInventory(SCRIPT)
         end
     end)
-    ll.Dialog(ll.GetOwner(), product .. " " .. VERSION
-        .. "\n\nALL: run every check below, in sequence."
+    ll.Dialog(ll.GetOwner(), TITLE
+        .. "ALL: run every check below, in sequence."
         .. "\nPERMS: next-owner permissions of the animations."
         .. "\nANIMS: missing or unused animations (" .. NOTECARD_BASENAME .. ")."
         .. "\nNOTECARD: problems in the pose notecards, line by line."

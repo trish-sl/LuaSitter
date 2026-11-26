@@ -36,6 +36,8 @@
             3. APPLY: loads the LuaSitter scripts NOT running, then tells the
                receiver to delete the AVsitter scripts and start the new ones,
                only if every new script arrived (else nothing is deleted).
+               In a [BOX] object the new scripts stay not running, as with
+               Update (MIGRATE_EXPECT: checked, not started).
             Copies keep their number ("[AV]sitA 2" -> "[LS]sit 2"). Notecards,
             objects and other scripts are not touched (AVpos keeps working;
             props with [AV]object keep working).
@@ -55,6 +57,14 @@
   until the answers stop (see collect).
   FIX: upstream looped forever ("Processing prim 1/0"...) when no prim
   answered; the sender reports completion and resets.
+  FIX: upstream asked for all its items in one OBJECT_SEARCH message, cut at
+  1024 bytes: with many items, those after the cut were never updated. The
+  items are now asked in several OBJECT_SEARCH messages, each small enough
+  that its OBJECT_HERE answer (name and 36-character key of every item) fits
+  in one chat message, so old receivers (which answer each search with one
+  message) are never cut either. The answers of one prim are merged (upstream
+  and before: one answer per prim); LS-update-receiver splits an answer too
+  long for one message.
   Behaviour changes:
   - Touching gives the Update / Migrate / Range menu (upstream: touching
     started the update).
@@ -74,17 +84,15 @@ local function K(s: string?): uuid
     return touuid(s or "") or NULL_KEY
 end
 
-local function L(t: {any}, i: number): string
-    local v = t[i]
-    if v == nil then
-        return ""
-    end
-    return tostring(v)
+-- element i of a list of strings, "" when missing
+local function L(t: {string}, i: number): string
+    return t[i] or ""
 end
 
 local NULL = tostring(NULL_KEY)
 
-type Target = { id: string, files: string }
+-- files: "name|key|name|key..." of the items the prim has; names: those names
+type Target = { id: string, files: string, names: {[string]: boolean} }
 local targets: {Target} = {}
 local targetIds: {[string]: boolean} = {} -- the ids in targets
 local av = NULL
@@ -106,7 +114,7 @@ local function particles_on(target: uuid)
         PSYS_PART_END_SCALE, vector(0.08, 0.2, 0),
         PSYS_PART_MAX_AGE, 2.0,
         PSYS_SRC_MAX_AGE, 0,
-        PSYS_SRC_ACCEL, vector(0, 0, 0),
+        PSYS_SRC_ACCEL, ZERO_VECTOR,
         PSYS_SRC_BURST_PART_COUNT, 250,
         PSYS_SRC_BURST_RADIUS, 0.0,
         PSYS_SRC_BURST_RATE, 0.05766,
@@ -114,7 +122,7 @@ local function particles_on(target: uuid)
         PSYS_SRC_BURST_SPEED_MAX, 0.15625,
         PSYS_SRC_INNERANGLE, 0.09375,
         PSYS_SRC_OUTERANGLE, 0.0,
-        PSYS_SRC_OMEGA, vector(0, 0, 0),
+        PSYS_SRC_OMEGA, ZERO_VECTOR,
         PSYS_SRC_TEXTURE, "",
         PSYS_SRC_TARGET_KEY, target,
     })
@@ -411,6 +419,25 @@ local function doUpdate()
         end)
 end
 
+-- FIX: the OBJECT_SEARCH messages for these items. Upstream sent one message, cut
+-- at 1024 bytes. Each message asks for as many items as the answer can hold:
+-- "OBJECT_HERE" and "|name|key" (36-character key) per item within 1000 bytes.
+local function searches(items: {string}): {string}
+    local msgs: {string} = {}
+    local msg, answer = "OBJECT_SEARCH", #"OBJECT_HERE"
+    for _, item in items do
+        local size = #item + 38
+        if msg ~= "OBJECT_SEARCH" and answer + size > 1000 then
+            table.insert(msgs, msg)
+            msg, answer = "OBJECT_SEARCH", #"OBJECT_HERE"
+        end
+        msg ..= "|" .. item
+        answer += size
+    end
+    table.insert(msgs, msg)
+    return msgs
+end
+
 local function startUpdate()
     mode = "update-collect"
     targets = {}
@@ -424,7 +451,7 @@ local function startUpdate()
         end
     end
     say("listening... (range: " .. rangeLabel() .. ")")
-    collect({ "OBJECT_SEARCH|" .. table.concat(items, "|") }, function(): number
+    collect(searches(items), function(): number
         return #targets
     end, 0, doUpdate)
 end
@@ -440,7 +467,7 @@ local AV_TO_LS: {[string]: string} = {
     ["[AV]root"] = "[LS]root", ["[AV]root-security"] = "[LS]root-security",
     ["[AV]prop"] = "[LS]plugins", ["[AV]sequence"] = "[LS]plugins", ["[AV]favs"] = "[LS]plugins",
     ["[AV]menu"] = "[LS]menu", ["[AV]object"] = "[LS]object",
-    ["[AV]faces"] = "[LS]faces-camera", ["[AV]camera"] = "[LS]faces-camera",
+    ["[AV]faces"] = "[LS]faces", ["[AV]camera"] = "[LS]camera",
     ["[AV]root-RLV"] = "[LS]root-RLV", ["[AV]root-RLV-extra"] = "",
     ["[AV]root-control"] = "[LS]root-control",
     ["[AV]LockGuard"] = "[LS]LockGuard", ["[AV]LockGuard-object"] = "[LS]LockGuard-object",
@@ -561,9 +588,11 @@ local function migrateApply()
             if script == nil then
                 -- every script sent: the receiver deletes the old ones and starts the new ones
                 -- as Update: scripts not running in a [BOX]
-                local start = if ll.SubStringIndex(plan.label, "[BOX]") ~= nil then {} else plan.add
+                -- (MIGRATE_EXPECT: checked as MIGRATE_START, but not started. Before, a
+                -- [BOX] sent no list, so its AVsitter scripts were deleted unchecked.)
+                local isBox = ll.SubStringIndex(plan.label, "[BOX]") ~= nil
                 sendList("MIGRATE_REMOVE", plan.id, plan.remove)
-                sendList("MIGRATE_START", plan.id, start)
+                sendList(if isBox then "MIGRATE_EXPECT" else "MIGRATE_START", plan.id, plan.add)
                 waiting = {
                     id = plan.id,
                     next = nextPlan,
@@ -761,11 +790,28 @@ LLEvents:on("listen", function(chan: number, _name: string, id: uuid, msg: strin
     local cmd = data[1]
     if cmd == "OBJECT_HERE" and (mode == "update-collect" or mode == "migrate-find") then
         if inRadius(id) then
-            -- once per prim (the sender may ask again)
+            -- FIX: merge the answers of one prim (one per OBJECT_SEARCH message, or an
+            -- answer split by the receiver); each item once (the sender may ask again)
             local sid = tostring(id)
-            if not targetIds[sid] then
+            local t: Target
+            if targetIds[sid] then
+                for _, x in targets do
+                    if x.id == sid then
+                        t = x
+                        break
+                    end
+                end
+            else
                 targetIds[sid] = true
-                table.insert(targets, { id = sid, files = table.concat(data, "|", 2) })
+                t = { id = sid, files = "", names = {} }
+                table.insert(targets, t)
+            end
+            for i = 2, #data, 2 do
+                local item = data[i]
+                if item ~= "" and not t.names[item] then
+                    t.names[item] = true
+                    t.files = (if t.files == "" then "" else t.files .. "|") .. item .. "|" .. L(data, i + 1)
+                end
             end
         end
     elseif cmd == "RECEIVER_REMOVED" and mode == "remove" then

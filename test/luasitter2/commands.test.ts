@@ -1,14 +1,9 @@
-// LuaSitter2: the [LS]commands plugin: chat commands from sitters (for gestures),
-// arrow-key pose adjusting ("Keys" in the adjust menu), and the rules that keep
-// commands within what the menus allow (root-security, RLV seats, AMENU, SWAP).
+// [LS]commands: chat commands (menu, next / prev, adjust, swap, keys), the COMMANDS channel, arrow keys
+// moving the pose, and the access rules.
 import { describe, it, expect } from 'vitest'
 import { buildFurniture, LS2_SCRIPTS, OWNER } from '../helpers/furniture.js'
 import type { Furniture, Avatar } from '../helpers/furniture.js'
-
-const CONTROL_FWD = 0x1
-const CONTROL_LEFT = 0x4
-const CONTROL_UP = 0x10
-const CONTROL_ROT_LEFT = 0x100
+import { NAK, twoSitters } from './_helpers.js'
 
 const COUPLE = (settings = '') => `${settings}
 SITTER 0
@@ -41,11 +36,29 @@ async function furniture(settings = '', extra: string[] = ['[LS]commands']) {
 const told = (f: Furniture, av: Avatar) =>
   f.script('[LS]commands').chat.filter((c) => c.to?.toLowerCase() === av.key).map((c) => c.text)
 
+const CONTROL_FWD = 0x1
+
+const CONTROL_LEFT = 0x4
+
+const CONTROL_UP = 0x10
+
+const CONTROL_ROT_LEFT = 0x100
+
 /** Where [LS]sit last placed its sitter (llSetLinkPrimitiveParamsFast position). */
 function lastPlacement(f: Furniture, script = '[LS]sit'): string {
   const calls = f.script(script).callsOf('llSetLinkPrimitiveParamsFast')
   return JSON.stringify(calls.at(-1)?.args ?? null)
 }
+
+const CONTROL_DOWN = 0x20
+
+const SITTER = (n: number) => `SITTER ${n}
+POSE Sit1|anim1
+POSE Sit2|anim2
+{Sit1}<0,0.3,0.5><0,0,0>
+{Sit2}<0,0.3,0.5><0,0,0>`
+
+const moves = (f: Furniture) => f.linked().filter((m) => m.num === 90018)
 
 describe('LuaSitter2 [LS]commands: chat commands', () => {
   it('without the plugin nothing listens and the adjust menu is unchanged', async () => {
@@ -275,5 +288,280 @@ describe('LuaSitter2 [LS]commands: rules', () => {
     expect(told(f, alice)).toContain('"next" is not available here.')
     f.say(bob, 1888, 'rlv')
     expect(f.linked().some((m) => m.num === 90100 && m.str === `0|Control...|${bob.key}`)).toBe(true)
+  })
+})
+
+describe('LuaSitter2 [LS]commands: keys', () => {
+  async function furniture(settings = '', opts: { sitters?: number; extra?: string[]; name?: string; nak?: boolean } = {}) {
+    const n = opts.sitters ?? 2
+    const scripts = ['[LS]sit']
+    const sections: string[] = []
+    for (let i = 0; i < n; i++) {
+      if (i > 0) scripts.push(`[LS]sit ${i}`)
+      sections.push(SITTER(i))
+    }
+    const f = await buildFurniture({
+      sources: LS2_SCRIPTS,
+      scripts: [...scripts, '[LS]commands', ...(opts.extra ?? [])],
+      prims: n,
+      notecards: { [opts.name ?? 'LSpos']: `${settings}\n${sections.join('\n')}` },
+      animations: ['anim1', 'anim2'],
+    })
+    if (opts.nak) f.script('[LS]commands').mock('llGetNotecardLineSync', () => NAK)
+    f.start()
+    f.settle(2_000)
+    return f
+  }
+
+  it('"keys" takes the arrow keys, and "keys" again gives them back', async () => {
+    const f = await furniture()
+    const alice = f.avatar('Alice')
+    f.sit(alice)
+    const cmd = f.script('[LS]commands')
+    f.say(alice, 1888, 'keys')
+    expect(cmd.controls).not.toBeNull()
+    expect(told(f, alice).at(-1)).toMatch(/^Keys on: arrows and PgUp\/PgDn move your pose/)
+    f.say(alice, 1888, 'keys')
+    expect(cmd.controls).toBeNull()
+    expect(told(f, alice).at(-1)).toBe('Keys off.')
+  })
+
+  it('a key held down moves the pose again after 0.3 s, not before', async () => {
+    const f = await furniture()
+    const alice = f.avatar('Alice')
+    f.sit(alice)
+    f.say(alice, 1888, 'keys')
+    const cmd = f.script('[LS]commands')
+    cmd.sendControl(CONTROL_DOWN) // pressed
+    expect(moves(f)).toHaveLength(1)
+    // still held (level set, no edge): too soon
+    cmd.fire('control', { id: alice.key, level: CONTROL_DOWN, edge: 0 })
+    expect(moves(f)).toHaveLength(1)
+    f.settle(400)
+    cmd.fire('control', { id: alice.key, level: CONTROL_DOWN, edge: 0 })
+    expect(moves(f)).toHaveLength(2)
+    expect(moves(f).at(-1)).toEqual({ num: 90018, str: 'down', id: alice.key })
+    // released (level 0): nothing
+    f.settle(400)
+    cmd.fire('control', { id: alice.key, level: 0, edge: 0 })
+    expect(moves(f)).toHaveLength(2)
+  })
+
+  it('ignores keys from another avatar, and keys before they are taken', async () => {
+    const f = await furniture()
+    const alice = f.avatar('Alice')
+    const bob = f.avatar('Bob')
+    f.sit(alice)
+    f.sit(bob)
+    const cmd = f.script('[LS]commands')
+    cmd.fire('control', { id: alice.key, level: CONTROL_FWD, edge: CONTROL_FWD }) // keys not taken yet
+    f.say(alice, 1888, 'keys')
+    cmd.fire('control', { id: bob.key, level: CONTROL_FWD, edge: CONTROL_FWD })
+    expect(moves(f)).toEqual([])
+  })
+
+  it('gives the keys back when their sitter stands up', async () => {
+    const f = await furniture()
+    const alice = f.avatar('Alice')
+    f.sit(alice)
+    f.say(alice, 1888, 'keys')
+    const cmd = f.script('[LS]commands')
+    expect(cmd.controls).not.toBeNull()
+    f.stand(alice)
+    expect(cmd.controls).toBeNull()
+    expect(cmd.listens.filter((l) => l.channel === 1888)).toEqual([])
+  })
+})
+
+describe('LuaSitter2 [LS]commands: swap', () => {
+  async function furniture(settings = '', opts: { sitters?: number; extra?: string[]; name?: string; nak?: boolean } = {}) {
+    const n = opts.sitters ?? 2
+    const scripts = ['[LS]sit']
+    const sections: string[] = []
+    for (let i = 0; i < n; i++) {
+      if (i > 0) scripts.push(`[LS]sit ${i}`)
+      sections.push(SITTER(i))
+    }
+    const f = await buildFurniture({
+      sources: LS2_SCRIPTS,
+      scripts: [...scripts, '[LS]commands', ...(opts.extra ?? [])],
+      prims: n,
+      notecards: { [opts.name ?? 'LSpos']: `${settings}\n${sections.join('\n')}` },
+      animations: ['anim1', 'anim2'],
+    })
+    if (opts.nak) f.script('[LS]commands').mock('llGetNotecardLineSync', () => NAK)
+    f.start()
+    f.settle(2_000)
+    return f
+  }
+
+  it('with [LS]select, "swap" opens the seat menu', async () => {
+    const f = await furniture('', { extra: ['[LS]select'] })
+    const alice = f.avatar('Alice')
+    f.sit(alice)
+    f.say(alice, 1888, 'swap')
+    expect(f.linked()).toContainEqual({ num: 90009, str: alice.key, id: alice.key })
+    expect(f.lastDialog(alice).script).toBe('[LS]select')
+  })
+
+  it('"swap" is not available with one seat, or with ONSIT ASK', async () => {
+    const one = await furniture('', { sitters: 1 })
+    const alice = one.avatar('Alice')
+    one.sit(alice)
+    one.say(alice, 1888, 'swap')
+    expect(told(one, alice)).toContain('"swap" is not available here.')
+
+    const ask = await furniture('ONSIT ASK')
+    const bob = ask.avatar('Bob')
+    ask.sit(bob)
+    ask.say(bob, 1888, 'swap')
+    expect(told(ask, bob)).toContain('"swap" is not available here.')
+    expect(ask.linked().some((m) => m.num === 90101 && m.str.includes('[SWAP]'))).toBe(false)
+  })
+})
+
+describe('LuaSitter2 [LS]commands: settings', () => {
+  async function furniture(settings = '', opts: { sitters?: number; extra?: string[]; name?: string; nak?: boolean } = {}) {
+    const n = opts.sitters ?? 2
+    const scripts = ['[LS]sit']
+    const sections: string[] = []
+    for (let i = 0; i < n; i++) {
+      if (i > 0) scripts.push(`[LS]sit ${i}`)
+      sections.push(SITTER(i))
+    }
+    const f = await buildFurniture({
+      sources: LS2_SCRIPTS,
+      scripts: [...scripts, '[LS]commands', ...(opts.extra ?? [])],
+      prims: n,
+      notecards: { [opts.name ?? 'LSpos']: `${settings}\n${sections.join('\n')}` },
+      animations: ['anim1', 'anim2'],
+    })
+    if (opts.nak) f.script('[LS]commands').mock('llGetNotecardLineSync', () => NAK)
+    f.start()
+    f.settle(2_000)
+    return f
+  }
+
+  const dumpLine = (f: Furniture) => {
+    f.sendLinked('[LS]commands', 90020, '0', '[LS]commands')
+    return f.linked().filter((m) => m.num === 90022).map((m) => m.str)
+  }
+
+  it('reads COMMANDS from AVpos when there is no LSpos', async () => {
+    const f = await furniture('COMMANDS 42', { name: 'AVpos' })
+    expect(dumpLine(f)).toEqual(['COMMANDS 42'])
+  })
+
+  it('reads lines with the ◆ prefix, and a COMMANDS line without a number means channel 1888', async () => {
+    const f = await furniture('◆COMMANDS')
+    expect(dumpLine(f)).toEqual(['COMMANDS 1888'])
+    const g = await furniture('◆COMMANDS 9')
+    expect(dumpLine(g)).toEqual(['COMMANDS 9'])
+  })
+
+  it('falls back to the dataserver reader when the fast reader answers NAK', async () => {
+    const f = await furniture('COMMANDS 77', { nak: true })
+    expect(f.script('[LS]commands').callsOf('llGetNotecardLine').length).toBeGreaterThan(0)
+    const alice = f.avatar('Alice')
+    f.sit(alice)
+    f.say(alice, 77, 'next')
+    f.settle(1_000)
+    expect(f.playing(alice)).toEqual(['anim2'])
+  })
+
+  it('reads the notecard again when it is edited, not when another item changes', async () => {
+    const f = await furniture('COMMANDS 77')
+    f.setItem('anim3', 'animation')
+    expect(dumpLine(f)).toEqual(['COMMANDS 77'])
+    f.setNotecard('LSpos', `COMMANDS 55\n${SITTER(0)}\n${SITTER(1)}`)
+    expect(dumpLine(f).at(-1)).toBe('COMMANDS 55')
+  })
+
+  it('ignores a command allowed back (90016) for someone who is not seated', async () => {
+    const f = await furniture()
+    const eve = f.avatar('Eve')
+    f.sendLinked('[LS]commands', 90016, 'next', eve.key)
+    expect(f.linked().some((m) => m.num === 90017)).toBe(false)
+    expect(told(f, eve)).toEqual([])
+  })
+})
+
+// [LS]commands
+describe('[LS]commands', () => {
+  // ---------------------------------------------------------------------------
+  // [LS]sit: stale and foreign answers
+  // ---------------------------------------------------------------------------
+  const COUPLE = `SITTER 0
+POSE Sit1|anim1
+POSE Sit2|anim2
+{Sit1}<0,0.3,0.5><0,0,0>
+{Sit2}<0,0.3,0.5><0,0,0>
+SITTER 1
+POSE Sit1|anim1
+POSE Sit2|anim2
+{Sit1}<0,-0.3,0.5><0,0,0>
+{Sit2}<0,-0.3,0.5><0,0,0>`
+
+  const told = (f: Furniture, av: Avatar) =>
+    f.script('[LS]commands').chat.filter((c) => c.to?.toLowerCase() === av.key).map((c) => c.text)
+
+  // FIXED (was a bug, LuaSitter only: [LS]commands is new): [LS]commands.luau:193-194 keysStart() calls
+  // keysOff() without a message, so when a second sitter says "keys" (or clicks Keys)
+  // the first sitter's arrow keys are released silently. They were told "Keys on" and
+  // never "Keys off": their arrow keys just stop moving the pose. One script can only
+  // hold one avatar's controls (by design), but the first sitter should be told.
+  // Severity: low. Fix: keysOff("Keys off: <name> is using the keys.") in keysStart
+  // when keysWho ~= k. Compatibility: none.
+  it('a sitter whose arrow keys are taken by another sitter is told', async () => {
+    const f = await twoSitters(COUPLE, ['[LS]commands'])
+    const alice = f.avatar('Alice')
+    const bob = f.avatar('Bob')
+    f.sit(alice)
+    f.sit(bob)
+    f.say(alice, 1888, 'keys')
+    expect(told(f, alice).join('\n')).toContain('Keys on')
+    f.say(bob, 1888, 'keys')
+    expect(told(f, bob).join('\n')).toContain('Keys on')
+    expect(told(f, alice).join('\n')).toMatch(/Keys off/)
+  })
+
+  it('commands on the wrong channel, from a non-sitter, empty or malformed do nothing harmful', async () => {
+    const f = await twoSitters(COUPLE, ['[LS]commands'])
+    const alice = f.avatar('Alice')
+    const stranger = f.avatar('Stranger')
+    f.sit(alice)
+    const dialogs = f.dialogsFor(alice).length
+    f.say(alice, 1889, 'menu')
+    f.say(alice, 0, 'menu')
+    f.say(stranger, 1888, 'menu')
+    expect(f.dialogsFor(alice)).toHaveLength(dialogs)
+    expect(f.dialogsFor(stranger)).toEqual([])
+    f.say(alice, 1888, '')
+    f.say(alice, 1888, '   MENU   ')
+    expect(f.dialogsFor(alice)).toHaveLength(dialogs + 1)
+    f.say(alice, 1888, 'menu|evil|' + stranger.key)
+    f.say(alice, 1888, 'x'.repeat(1000))
+    expect(f.script('[LS]commands').crashed).toBe(false)
+  })
+
+  it('a gesture spamming "next" 40 times steps through the poses and leaves one listen per sitter', async () => {
+    const f = await twoSitters(COUPLE, ['[LS]commands'])
+    const alice = f.avatar('Alice')
+    f.sit(alice)
+    for (let i = 0; i < 40; i++) f.say(alice, 1888, 'next')
+    // 40 steps through 2 poses: back on the first
+    expect(f.playing(alice)).toEqual(['anim1'])
+    expect(f.script('[LS]commands').listens).toHaveLength(1)
+    expect(f.script('[LS]commands').crashed).toBe(false)
+  })
+
+  it('arrow keys (90018) for an avatar who is not seated move nobody', async () => {
+    const f = await twoSitters(COUPLE, ['[LS]commands'])
+    const alice = f.avatar('Alice')
+    const stranger = f.avatar('Stranger')
+    f.sit(alice)
+    const before = f.script('[LS]sit').callsOf('llSetLinkPrimitiveParamsFast').length
+    f.broadcast(90018, 'fwd', stranger.key)
+    expect(f.script('[LS]sit').callsOf('llSetLinkPrimitiveParamsFast').length).toBe(before)
   })
 })

@@ -132,7 +132,8 @@ local function ClearChains()
 end
 
 LLEvents:on("link_message", function(sender: number, num: number, msg: string, id: string)
-    if sender ~= ll.GetLinkNumber() then
+    -- (the numbers handled below are 90030-90065: a cheap test before the ll call)
+    if num < 90030 or num > 90065 or sender ~= ll.GetLinkNumber() then
         return
     end
 
@@ -200,10 +201,10 @@ LLEvents:on("listen", function(_channel: number, _name: string, id: uuid, msg: s
     if avatar == NULL then -- We must have a user.
         return
     end
-    if tostring(ll.GetOwnerKey(id)) ~= avatar then -- Attachment must belong to user.
+    if ll.GetSubString(msg, 1, 36) ~= avatar then -- Target key must be our user.
         return
     end
-    if ll.GetSubString(msg, 1, 36) ~= avatar then -- Target key must be our user.
+    if tostring(ll.GetOwnerKey(id)) ~= avatar then -- Attachment must belong to user.
         return
     end
 

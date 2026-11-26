@@ -73,7 +73,7 @@ The most basic setup is a prim that seats one avatar.
 
 7. Copy-paste the [DUMP] result into your AVpos notecard, replacing the contents of the notecard.
 
-   > **Note:** A web link is now given as a link at the end of the settings [DUMP], which is more reliable than copying from SL chat. (LuaSitter: there is no web link; the settings are printed in chat only. See the [LuaSitter notes](#luasitter-notes).)
+   > **Note:** A web link is now given as a link at the end of the settings [DUMP], which is more reliable than copying from SL chat. (LuaSitter: there is no web link; the settings are printed in chat only.)
 
 8. If required, you can rez the [HELPER] again and add more poses.
 
@@ -81,7 +81,7 @@ The most basic setup is a prim that seats one avatar.
 
 > **Important:** When you [DUMP] you'll see the diamond character (&diams;) on every line. All text on a notecard line before the diamond is ignored by the script. This allows you to copy-paste chat output directly into your notecard without having to remove the timestamp from every line. If you remove the timestamps from your notecard then you can safely remove the diamonds.
 
-> **Tip:** Once setup is complete, you can (optionally) remove the [AV]helper and [AV]adjuster from your furniture. Leaving them in will allow the next owner to modify and [SAVE] the default pose positions (although they will not have access to [DUMP] or [NEW] unless they are an AVsitter2 owner). (LuaSitter: there is no such restriction. A customer who keeps `[LS]adjuster` can also use [NEW] and [DUMP], and is told on rez that they can use it.)
+> **Tip:** Once setup is complete, you can (optionally) remove the [AV]helper and [AV]adjuster from your furniture. Leaving them in will allow the next owner to modify and [SAVE] the default pose positions (although they will not have access to [DUMP] or [NEW] unless they are an AVsitter2 owner). (LuaSitter: there is no such restriction; a customer who keeps `[LS]adjuster` can also use [NEW] and [DUMP].)
 
 **Basic Setup Video**
 
@@ -187,11 +187,10 @@ Playing sound files is achieved with the [AVsequence&trade;](avsitter2_sequence.
 
 ## LuaSitter notes
 
-- **Scripts:** use `[LS]sit` where this page says `[AV]sitA` and `[AV]sitB`. LuaSitter has no separate memory script, so a 2-sitter setup has `[LS]sit` and `[LS]sit 1` (2 scripts instead of 4).
+- **Scripts:** use `[LS]sit` where this page says `[AV]sitA` and `[AV]sitB`. There is no separate memory script, so a 2-sitter setup has `[LS]sit` and `[LS]sit 1` (2 scripts instead of 4). `[AV]prop`, `[AV]sequence` and `[AV]favs` are one script, `[LS]plugins`. `[AV]faces` is `[LS]faces`, and `[AV]camera` (one copy per sitter) is `[LS]camera`.
 - **Installing:** create each script in-world with its exact name and select **Lua** in the script editor's compiler drop-down before pasting the `.luau` code. The AVsitter2 package, examples box and in-world updater mentioned above are AVsitter products, not part of LuaSitter.
-- **Remove the adjuster:** `[LS]adjuster` and the helper are setup tools. Delete them before selling or giving the furniture if customers should not edit poses (type `/5 cleanup`). `[LS]adjuster` reminds the creator in chat each time the object is rezzed. They may also stay: a customer who owns the furniture is told they can use them to adjust, add and save poses.
-- **Plugins:** `[AV]prop`, `[AV]sequence` and `[AV]favs` are one script, `[LS]plugins`; `[AV]faces` and `[AV]camera` are `[LS]faces-camera`.
 - **Helper:** the helper object can be named `[LS]helper` (with `[LS]helperscript` inside). `[AV]helper` objects also work.
-- **DUMP:** the settings are printed in chat only; there is no web copy and no "Settings copy" link. DUMP is faster than in AVsitter2.
-- **Loading:** notecards load almost instantly when the simulator has them cached (`ll.GetNotecardLineSync`).
+- **Removing the adjuster:** `[LS]adjuster` and the helper are setup tools. If customers should not edit poses, delete them before selling or giving the furniture (type `/5 cleanup`); `[LS]adjuster` reminds the creator each time the object is rezzed. If they stay, a customer who owns the furniture is told they can use them to adjust, add and save poses.
+- **DUMP:** the settings are printed in chat only; there is no web copy. A second [DUMP] while one is still being printed is ignored (two read-outs would mix their lines); wait for the "COPY ABOVE" line.
+- **Camera:** when `[LS]camera` is in the prim, [NEW] > [CAMERA] > [SAVE] saves the camera for the current pose instead; for sitter N this needs the `[LS]camera N` copy (see [AVcamera](avsitter2_camera.md)). Without any camera script, it saves the prim camera described above.
 - **Checking a setup:** drop in `LS-setup-checker` and choose **NOTECARD** to list the problems in the pose notecards with their line numbers (see [Troubleshooting: notecard check](../luasitter/troubleshooting.md)).

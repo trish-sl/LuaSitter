@@ -86,6 +86,8 @@ If you want to re-use an ANIM line that is already defined for the same sitter, 
 
 ## LuaSitter notes
 
-- Facial expressions and cameras are one script in LuaSitter: `[LS]faces-camera`. For faces only, a single `[LS]faces-camera` serves all sitters, like `[AV]faces`. If you add copies for cameras (`[LS]faces-camera 1`, ...), each copy handles the faces of its own sitter. `[LS]faces-camera` (without a number) must always be present.
-- The `[FACES]` button in the [ADJUST] menu only appears for sitters that have ANIM lines.
+- The script is `[LS]faces`: one script for the expressions of every sitter, like `[AV]faces`. Cameras are a separate script, `[LS]camera` (see [AVcamera](avsitter2_camera.md)).
+- If the notecard has more ANIM lines than `[LS]faces` can hold in memory, it reads up to that point and tells the owner the line where it stopped.
 - ANIM lines are also read from per-sitter `LSpos sitter N` notecards.
+- On a [SWAP], the expressions of both sitters stop and the new seat's expressions start with its pose. Expressions also stop when the sitter stands up.
+- The `[FACES]` button in the [ADJUST] menu only appears for sitters that have ANIM lines.
