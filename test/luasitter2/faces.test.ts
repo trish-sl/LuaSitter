@@ -3,7 +3,7 @@
 import { describe, it, expect } from 'vitest'
 import { buildFurniture, LS2_SCRIPTS, OWNER } from '../helpers/furniture.js'
 import type { Furniture, Avatar } from '../helpers/furniture.js'
-import { enforce, expressions, furniture, NAK, POSES, survive } from './_helpers.js'
+import { expressions, furniture, NAK, POSES, survive } from './_helpers.js'
 
 const fc = (f: Furniture) => f.script('[LS]faces')
 
@@ -408,7 +408,6 @@ describe('[LS]faces / [LS]camera: a notecard too big for the memory', () => {
   it('[LS]faces stops reading, says at which line, and keeps playing what it read', async () => {
     const card = bigCard(4000, (name) => [`ANIM ${name}|smile|5|grin|2`])
     const f = await buildFurniture({ sources: LS2_SCRIPTS, scripts: ['[LS]faces'], notecards: { LSpos: card } })
-    enforce(f)
     expect(survive(() => {
       f.start()
       f.settle(10_000)
@@ -425,7 +424,6 @@ describe('[LS]faces / [LS]camera: a notecard too big for the memory', () => {
   it('[LS]camera stops reading, says at which line', async () => {
     const card = bigCard(4000, (name) => [`CAMERA ${name}|<1.2345,2.3456,3.4567>|<0.1234,0.2345,0.3456>`])
     const f = await buildFurniture({ sources: LS2_SCRIPTS, scripts: ['[LS]camera'], notecards: { LSpos: card } })
-    enforce(f)
     expect(survive(() => {
       f.start()
       f.settle(10_000)

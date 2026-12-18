@@ -14,20 +14,18 @@
 // between [AV]sitA and [AV]sitB (90299-90302), and the order between messages of different
 // scripts sent in the same frame. Snapshot.rawLinked keeps the messages as sent.
 //
-// Loading the LSL: the sources are read from the archive, "string #version" (a marker of
-// AVsitter's build script) becomes "string version", and the copy is written to the system
-// temp folder; buildFurniture takes it like any script path. AVsitter reads its notecard a line
+// Loading the LSL: the sources are loaded from the archive as they are ("string #version" is
+// fine: Second Life's compiler, like rezless, ignores the "#"). AVsitter reads its notecard a line
 // per dataserver event, so each build waits until all scripts are quiet before the first step.
 //
-// Floats: rezless's LSL VM computes floats in double precision (SL Mono rounds to single), so
-// AVsitter's FormatFloat can round some values (10.55 -> "10.6") differently from LuaSitter's,
-// which models single precision ("10.5" as in SL). The DUMP tests avoid such values.
+// Floats: rezless's LSL VM works in 32-bit floats and writes (string)float as Second Life (Mono)
+// does (7 significant digits, then 6 decimals; checked in-world: AVsitter's FormatFloat(10.55, 1)
+// is "10.6" in both). The DUMP tests use such values (10.55, 45.05, 0.35, 123.4565) and compare
+// the chat text as it is (rawChat); float-format.test.ts compares the formatting itself.
 //
 // Tests marked it.fails show a real incompatibility (DIFF): the comment says what AVsitter does,
 // what LuaSitter does, the cause and how much it matters for existing furniture and LSL plugins.
 import { describe, it, expect } from 'vitest'
-import { readFileSync, writeFileSync, mkdirSync } from 'node:fs'
-import { tmpdir } from 'node:os'
 import path from 'node:path'
 import { buildFurniture, LS2_SCRIPTS, OWNER, REPO } from '../../helpers/furniture.js'
 import type { Furniture, Avatar } from '../../helpers/furniture.js'
@@ -36,19 +34,10 @@ import type { Furniture, Avatar } from '../../helpers/furniture.js'
 // Loading the AVsitter2 LSL scripts
 // ---------------------------------------------------------------------------
 const AV2 = REPO + 'Archive (Original AVSitter Source)/AVsitter2/'
-const TMP = path.join(tmpdir(), 'luasitter-diff-avsitter2')
-mkdirSync(TMP, { recursive: true })
 
-/**
- * An LSL source as AVsitter's build makes it: "string #version" is a marker its build script
- * (build-aux.py setvars) fills in; rezless's LSL parser refuses the "#". The copy goes to the
- * system temp folder (the archive is never edited).
- */
+/** An LSL source from the archive, loaded as it is. */
 function lsl(rel: string): string {
-  const out = path.join(TMP, rel.replace(/[\\/]/g, '_'))
-  const text = readFileSync(AV2 + rel, 'utf8').replace(/string #version/g, 'string version')
-  writeFileSync(out, text)
-  return out
+  return path.normalize(AV2 + rel)
 }
 
 const AV2_SCRIPTS: Record<string, string> = {
@@ -211,6 +200,8 @@ interface Snapshot {
   /** The link messages as sent (no vector or 90045 SITTERS normalisation). */
   rawLinked: string[]
   chat: string[]
+  /** The chat as said (no vector normalisation): DUMP lines, compared byte for byte. */
+  rawChat: string[]
   /** Rezzed props: name, position relative to the furniture, rotation, attachment. */
   props: string[]
   /** Calls of some functions, per script: camera, touch text, sounds, rezzing, unsit. */
@@ -309,6 +300,7 @@ function snapshot(r: Rig, step: string, who: string[]): Snapshot {
   const linked = [...streams.keys()].sort().flatMap((k) => ordered(k, streams.get(k)!).map((x) => `${k}: ${x}`))
   const rawLinked = [...raw.keys()].sort().flatMap((k) => raw.get(k)!.map((x) => `${k}: ${x}`))
   const chat: string[] = []
+  const rawChat: string[] = []
   for (const [name, s] of Object.entries(f.scripts)) {
     const from = r.seenChat.get(name) ?? 0
     for (const c of s.chat.slice(from)) {
@@ -321,11 +313,14 @@ function snapshot(r: Rig, step: string, who: string[]): Snapshot {
       // random channels (props, helpers, adjuster)
       const ch = Math.abs(c.channel) > 1000 && c.channel !== 2147483647 ? 'CHANNEL' : c.channel
       chat.push(`${scriptName(name)}|${c.type}|${ch}|${normVectors(normText(r, c.text))}`)
+      rawChat.push(`${scriptName(name)}|${c.type}|${ch}|${normText(r, c.text)}`)
     }
     r.seenChat.set(name, s.chat.length)
   }
   chat.sort()
-  chat.push(...r.notes.splice(0))
+  rawChat.sort()
+  chat.push(...r.notes)
+  rawChat.push(...r.notes.splice(0))
   const props = r.f.rezzed().map((l) => {
     const root = l.prims[0]!
     const p = root.regionPosition()
@@ -346,7 +341,7 @@ function snapshot(r: Rig, step: string, who: string[]): Snapshot {
     const t = pr.params.sitTarget
     return t.enabled ? `${pr.linkNumber}: ${json(t.offset)} ${euler(t.rotation)}` : `${pr.linkNumber}: none`
   })
-  return { step, sitting, dialogs, linked, rawLinked, chat, props, calls, targets }
+  return { step, sitting, dialogs, linked, rawLinked, chat, rawChat, props, calls, targets }
 }
 
 /** Let time pass until no script says or sends anything for 3 s (at most 120 s). */
@@ -383,7 +378,7 @@ async function both(setup: Setup, who: string[], steps: Step[]): Promise<Run> {
   return out
 }
 
-type Aspect = 'sitting' | 'dialogs' | 'linked' | 'rawLinked' | 'chat' | 'props' | 'calls' | 'targets'
+type Aspect = 'sitting' | 'dialogs' | 'linked' | 'rawLinked' | 'chat' | 'rawChat' | 'props' | 'calls' | 'targets'
 const pick = (s: Snapshot[], aspects: Aspect[]) => s.map((x) => {
   const o: Record<string, unknown> = { step: x.step }
   for (const a of aspects) o[a] = x[a]
@@ -755,8 +750,8 @@ SYNC Hug|anim3
 BUTTON Lamp|90400|on|<S>
 SEQUENCE Show
 {Sit1}<0.123456,-1.5,0.25><10.4,-20,359.99>
-{Seq}<0,0,0.5><0,0,0>
-{Hug}<1,2,3><0,90,0>
+{Seq}<10.55,-10.55,0.35><45.05,-0.45,0.35>
+{Hug}<123.4565,12.345,-0.0005><0,90,10.55>
 SITTER 1|Him|M
 POSE Sit1|anim1
 SYNC Hug|anim4
@@ -768,8 +763,13 @@ SYNC Hug|anim4
     it(`DUMP: ${label}`, async () => {
       const run = await both({ card, sitters, extras: ['adjuster'] }, ['Owner'], [dump()])
       // DUMP is chat only in LuaSitter (no web settings copy): that line is not compared
-      for (const s of [...run.av, ...run.ls]) s.chat = s.chat.filter((c) => !c.includes('Settings copy:'))
-      same(run, ['chat'])
+      for (const s of [...run.av, ...run.ls]) {
+        s.chat = s.chat.filter((c) => !c.includes('Settings copy:'))
+        s.rawChat = s.rawChat.filter((c) => !c.includes('Settings copy:'))
+      }
+      // the positions as AVsitter's FormatFloat writes them (10.55 -> "10.6" for a rotation)
+      if (label.startsWith('two sitters')) expect(run.av.at(-1)!.rawChat.join('\n')).toContain('{Seq}<10.55,-10.55,0.35><45.1,-0.5,0.4>')
+      same(run, ['chat', 'rawChat'])
     })
   }
 })
@@ -1228,14 +1228,19 @@ POSE Sit2|anim2
 ANIM Sit2|express_smile|2
 CAMERA Sit2|<0.1,-1.6,3.3>|<0.1,-1.2,2.4>
 PROP Sit2|ball|G1|<0,0,1>|<0,0,45>
-PROP1 Sit1|ball|G2|<0,0,1>|<0,0,0>|chest
+PROP1 Sit1|ball|G2|<10.55,-0.35,123.4565>|<45.05,0,0.45>|chest
 {Sit1}<0,0,0.5><0,0,0>
 {Sit2}<0,0,0.6><0,0,0>`
     const run = await both({ card, sitters: 1, extras: ['adjuster', 'faces', 'camera', 'prop'], props: ['ball'] }, ['Owner'], [
       ['Owner DUMP', (r) => { r.f.broadcast(90101, `0|[DUMP]|${OWNER}`, OWNER); r.f.settle(60_000) }],
     ])
-    for (const s of [...run.av, ...run.ls]) s.chat = s.chat.filter((c) => !c.includes('Settings copy:'))
-    same(run, ['chat'])
+    for (const s of [...run.av, ...run.ls]) {
+      s.chat = s.chat.filter((c) => !c.includes('Settings copy:'))
+      s.rawChat = s.rawChat.filter((c) => !c.includes('Settings copy:'))
+    }
+    // PROP vectors come from a list in [AV]prop: 6 decimals, 7 significant digits
+    expect(run.av.at(-1)!.rawChat.join('\n')).toContain('PROP1 Sit1|ball|G2|<10.550000, -0.350000, 123.456500>|<45.050000, 0.000000, 0.450000>|chest')
+    same(run, ['chat', 'rawChat'])
   })
 })
 

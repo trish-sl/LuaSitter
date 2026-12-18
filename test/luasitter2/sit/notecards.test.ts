@@ -25,22 +25,12 @@ async function build(card: string, opts: { scripts?: string[]; prims?: number; a
     prims: opts.prims ?? 1,
     notecards: { LSpos: card },
     animations: opts.animations ?? ['anim1', 'anim2', 'anim3'],
+    ...(opts.memoryLimit !== undefined ? { memoryLimit: opts.memoryLimit } : {}),
   })
   opts.descs?.forEach((d, i) => { f.prims[i]!.description = d })
-  if (opts.memoryLimit) {
-    // SLua's 128 KiB limit, as robustness.test.ts sets it (rezless only measures by default)
-    for (const s of Object.values(f.scripts)) {
-      const e = (s as any).slua
-      e.memoryLimit = 131072
-      e.x.rz_set_memory_limit(e.s, 131072)
-    }
-  }
   f.start()
   return f
 }
-
-/** SLua's memory limit, as robustness.test.ts sets it (rezless only measures by default). */
-const SLUA_LIMIT = 131072
 
 async function load(card: string): Promise<{ f?: Furniture; error?: unknown }> {
   const f = await buildFurniture({
@@ -50,11 +40,7 @@ async function load(card: string): Promise<{ f?: Furniture; error?: unknown }> {
     notecards: { LSpos: card },
     animations: ['anim1', 'anim2', 'anim3'],
   })
-  for (const s of Object.values(f.scripts)) {
-    const e = (s as any).slua
-    e.memoryLimit = SLUA_LIMIT
-    e.x.rz_set_memory_limit(e.s, SLUA_LIMIT)
-  }
+  // the script runs out of memory at SLua's 128 KiB limit (buildFurniture's default)
   try {
     f.start()
     f.settle(5_000)
@@ -361,7 +347,7 @@ describe('vectors read as LSL reads them', () => {
     f.sendLinked('[LS]adjuster', 90055, '0', 'P:Sit|anim1|<0.5,0,1.25x>|<0,0,45deg>|1|0')
     f.sendLinked('[LS]adjuster', 90100, '0|[SAVE]|' + owner.key, alice.key)
     f.settle()
-    expect(linked(f, 90301).at(-1)!.id).toBe('P:Sit|<0.50000, 0.00000, 1.25000>|<0.00000, 0.00000, 45.00000>|')
+    expect(linked(f, 90301).at(-1)!.id).toBe('P:Sit|<0.500000, 0.000000, 1.250000>|<0.000000, 0.000000, 45.000000>|')
   })
 
   it('[LS]helperscript goes to a POS with text after a number', async () => {

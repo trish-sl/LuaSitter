@@ -15,7 +15,7 @@
 import { describe, it, expect } from 'vitest'
 import path from 'node:path'
 import { loadLinkset, makeInventoryItem, InventoryType } from '@rezless/vitest'
-import { buildFurniture, LS2_SCRIPTS, LS2, OWNER, REGION } from '../helpers/furniture.js'
+import { buildFurniture, giveFullPermissions, LS2_SCRIPTS, LS2, OWNER, REGION } from '../helpers/furniture.js'
 import type { Furniture, Avatar } from '../helpers/furniture.js'
 import { errors } from './_helpers.js'
 
@@ -38,12 +38,14 @@ async function addObject(f: Furniture, name: string, prims: [string, string[]][]
       scripts: scripts.map((s) => ({ name: s, source: path.normalize(SOURCES[s]!) })),
     })),
   })
-  f.prims[0]!.placeInventory(makeInventoryItem({
+  const item = makeInventoryItem({
     name,
     type: InventoryType.OBJECT,
     key: object.prims[0]!.key,
     object: object.linkset,
-  }))
+  })
+  giveFullPermissions(item) // a creator's own prop: copy, modify and transfer for the next owner
+  f.prims[0]!.placeInventory(item)
 }
 
 /** Chain commands whispered by [LS]chains to the LockGuard cuffs. */

@@ -2,9 +2,8 @@
 // missing rings, sitter changes, link messages from other prims.
 //
 // USES_PROPS, SITTER and POSES are settings a builder edits at the top of the script. The tests that
-// need other settings load the real script with those lines changed. The changed copy gets a file
-// name that does not exist on disk, so the coverage report leaves it out: the lines only those
-// settings run stay uncovered in the report for the real script.
+// need other settings load the real script with those lines changed (the line count stays), with
+// rezless's `coverageAs`: the copy's coverage counts toward the real script, line by line.
 import { describe, it, expect } from 'vitest'
 import { loadScript } from '@rezless/vitest'
 import path from 'node:path'
@@ -224,7 +223,7 @@ describe('LuaSitter2 [LS]LockGuard with other settings', () => {
       objects: opts.props,
     })
     const filename = LG_FILE.replace(/\.luau$/, ' (settings changed by lockguard.test.ts).luau')
-    const lg = await loadScript({ source, filename, host: f.prims[0]!, scriptName: '[LS]LockGuard', owner: OWNER })
+    const lg = await loadScript({ source, filename, coverageAs: LG_FILE, host: f.prims[0]!, scriptName: '[LS]LockGuard', owner: OWNER })
     ;(f.scripts as Record<string, typeof lg>)['[LS]LockGuard'] = lg
     lg.start()
     f.start()

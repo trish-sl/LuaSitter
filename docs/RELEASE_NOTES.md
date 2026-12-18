@@ -117,6 +117,7 @@ LuaSitter1:
 
 - `LSadjuster`: [HELPER] from a SYNC pose rezzed a helper for the first sitter only.
 - `LSsittarget-add`: copies added one after the other could take the same sit target.
+- `LSsittarget-add`: after Reset Scripts, the extra sit prims kept a placeholder sit target until the notecard was read again. `LSsit` now sends their sit targets again when they announce themselves.
 - `LSplus`: the volume chosen in the sound menu was not kept.
 - `LSadjuster`: [HELPER] from a SYNC pose sent the pose back to the first one when someone sat on a helper.
 - `LSplus`: after a [SWAP], the old seat's facial expression could start on the avatar who moved.

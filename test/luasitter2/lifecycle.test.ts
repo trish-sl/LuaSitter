@@ -3,16 +3,16 @@
 // owner, deeded to a group, prims linked and unlinked while someone sits, scripts reset or
 // stopped, props deleted, sitters teleporting away.
 //
-// Taking and rezzing follow what rezless's viewer fixture does (rlv/edit.js): the object is
-// saved with linkset.copy() (which stands its sitters up first), removed, then copied into the
-// world for its owner, and every script gets on_rez (queueRez). A copy rezzed by another owner
-// gets changed(CHANGED_OWNER) after on_rez, as in Second Life.
+// Taking and rezzing go through the avatars' viewers (rezless world.attemptAvatarTake and
+// attemptAvatarRez, see takeAndRezObject in helpers/furniture.ts): the take stands the sitters up,
+// the rezzed copy has new keys and every script gets on_rez. A copy rezzed by another owner gets
+// changed(CHANGED_OWNER) after on_rez, as in Second Life.
 //
 // Tests marked (BUG: ...) are it.fails: they describe what the user should see and fail today.
 import { describe, it, expect } from 'vitest'
 import { loadLinkset } from '@rezless/vitest'
 import type { Linkset, Script, World } from '@rezless/vitest'
-import { buildFurniture, LS2_SCRIPTS, OWNER, REGION, FURNITURE_POS } from '../helpers/furniture.js'
+import { buildFurniture, takeAndRezObject, LS2_SCRIPTS, OWNER, REGION } from '../helpers/furniture.js'
 import type { Avatar } from '../helpers/furniture.js'
 import { owner } from './_helpers.js'
 
@@ -112,34 +112,19 @@ function wrap(world: World, linkset: Linkset): Obj {
  * sale of a copy) or as the same owner.
  */
 function takeAndRez(world: World, linkset: Linkset, newOwner = linkset.owner): Obj {
-  const saved = linkset.copy() // stands the sitters up first
-  linkset.remove()
-  const obj = saved.copy({ world, region: REGION, owner: newOwner })
-  obj.prims[0]!.params.position = { ...FURNITURE_POS }
-  for (const s of obj.allScripts()) (s as unknown as { queueRez(): void }).queueRez()
-  ;(obj as unknown as { applyStoppedPastWearChanges(): void }).applyStoppedPastWearChanges()
+  const obj = takeAndRezObject(world, linkset, newOwner)
   const o = wrap(world, obj)
   o.settle(3_000)
   return o
 }
 
 /**
- * Shift-copy the furniture (the viewer's Duplicate). rezless starts the copy's scripts with the
- * same random seed as the originals (the harness seeds each script by its name), so the copy
- * would pick the same "random" channels; in Second Life each copy draws its own. Give every
- * script of the copy its own llFrand sequence before it starts.
+ * Shift-copy the furniture (the viewer's Duplicate). The copy's prims have new keys, so its scripts
+ * draw their own random numbers (rezless seeds each script from its prim's key and its name), as
+ * each copy does in Second Life.
  */
-function duplicate(world: World, linkset: Linkset, offset = { x: 2, y: 0, z: 0 }, sameRandom: string[] = []): Obj {
+function duplicate(world: World, linkset: Linkset, offset = { x: 2, y: 0, z: 0 }): Obj {
   const copy = linkset.duplicate(offset, { startScripts: false })
-  let seed = 12345
-  for (const s of copy.allScripts()) {
-    if (sameRandom.includes(s.scriptName)) continue
-    let x = (seed += 7919)
-    s.mock('llFrand', (_ctx, args) => {
-      x = (Math.imul(x, 1103515245) + 12345) >>> 0
-      return (x / 0x100000000) * Number(args[0])
-    })
-  }
   copy.startAll()
   const o = wrap(world, copy)
   o.settle(3_000)
@@ -187,6 +172,37 @@ describe('taken into inventory and rezzed again', () => {
     expect(o.playing(alice)).toEqual(['anim2'])
     o.stand(alice)
     expect(o.playing(alice)).toEqual([])
+  })
+})
+
+describe('taken into inventory and rezzed again: linkset data', () => {
+  const records = (l: Linkset) => Object.fromEntries([...l.linksetData].filter(([k]) => k.startsWith('LSsit:')).map(([k, v]) => [k, v.value]))
+
+  it('the seat records and a creator\'s own data go with the object; rezzed again, two new sitters get both seats', async () => {
+    const f = await buildFurniture({
+      sources: LS2_SCRIPTS,
+      scripts: ['[LS]sit', '[LS]sit 1'],
+      prims: 2,
+      notecards: { LSpos: 'SITTER 0\nPOSE Sit|anim1\n{Sit}<0,0,0.5><0,0,0>\nSITTER 1\nPOSE Sit|anim2\n{Sit}<1,0,0.5><0,0,0>' },
+      animations: ['anim1', 'anim2'],
+      linksetData: { 'creator:serial': 'A-0001', 'creator:secret': { value: 'hidden', password: 'pw' } },
+    })
+    f.start()
+    const alice = f.avatar('Alice')
+    const bob = f.avatar('Bob')
+    f.sit(alice)
+    f.sit(bob)
+    expect(records(f.linkset)).toEqual({ 'LSsit:1:0': alice.key, 'LSsit:1:1': bob.key })
+    const o = takeAndRez(f.world, f.linkset)
+    // the avatars named in the records were stood up by the take: their records are gone
+    expect(records(o.linkset)).toEqual({})
+    expect(o.linkset.linksetData.get('creator:serial')?.value).toBe('A-0001')
+    expect(o.linkset.linksetData.get('creator:secret')).toMatchObject({ value: 'hidden', password: 'pw' })
+    const carol = f.avatar('Carol')
+    o.sit(carol)
+    o.sit(bob)
+    expect([o.playing(carol), o.playing(bob)]).toEqual([['anim1'], ['anim2']])
+    expect(records(o.linkset)).toEqual({ 'LSsit:1:0': carol.key, 'LSsit:1:1': bob.key })
   })
 })
 
@@ -284,8 +300,7 @@ describe('two pieces of furniture of one owner in a region', () => {
     const f = await chair(['[LS]plugins'], { notecards: { LSpos: PROPCARD }, objects: BALL })
     const alice = f.avatar('Alice')
     const bob = f.avatar('Bob')
-    // the copy's [LS]plugins draws the same channel as the original's (rezless seeds both alike)
-    const copy = duplicate(f.world, f.linkset, { x: 30, y: 0, z: 0 }, ['[LS]plugins'])
+    const copy = duplicate(f.world, f.linkset, { x: 30, y: 0, z: 0 })
     f.sit(alice)
     f.click(alice, 'Sit2')
     f.settle(2_000)

@@ -143,6 +143,26 @@ local function vec(s: string): vector
     return toVec(s) or ZERO_VECTOR
 end
 
+-- LSL's (string)float as Second Life (Mono) writes it: the float rounded half up to 7
+-- significant digits, then half up to d decimals (6 for a float, 5 inside a (string)vector
+-- or rotation); from 1e6 on, the digits after the 7th are zeros. string.format("%.5f")
+-- rounds the exact binary value instead and keeps every digit (128.123459 -> "128.12346",
+-- Mono "128.12350"; "%.6f" of 45.05 -> "45.049999", Mono "45.050000"), so SAVEPROP and
+-- DEBUG texts differed from AVsitter's. A negative value that rounds to zero loses its sign, except -0.0.
+local function monoStr(f: number, d: number): string -- d: 5 or 6
+    if math.abs(f) < 10 ^ (6 - d) then
+        -- digits past the d-th decimal, or -0.0 (ll.DumpList2String writes it "0.000000",
+        -- LSL "-0.000000"): round the 7 significant digits here
+        local a, b, e = string.match(string.format("%.16e", math.abs(f)), "(%d)%.(.......).*e(.*)") -- 8 digits, exponent
+        local q = 10 ^ (6 - d - (tonumber(e) :: number))
+        local n = (((tonumber(a .. b) :: number) + 5) // 10 + q / 2) // q / 10 ^ d -- 7 digits, then d decimals
+        return string.format(if d == 5 then "%.5f" else "%.6f", if f == 0 then f elseif f < 0 then 0 - n else n) -- (0 - 0 is 0, not -0)
+    end
+    -- larger values, NaN and Infinity: ll.DumpList2String writes them as LSL's (string)float
+    -- does (6 decimals; for d = 5, the 6th is a 0 and is cut)
+    return (string.gsub(ll.DumpList2String({ f }, ""), if d == 5 then "0$" else "$", ""))
+end
+
 -- llList2String of a list of strings (1-based)
 local function L(t: {string}, i: number): string
     return t[i] or ""
@@ -289,9 +309,9 @@ do
         return name .. tostring(ll.GetInventoryKey(name))
     end
 
-    -- LSL (string)vector format
-    local function fmtVec(v: vector): string
-        return string.format("<%.5f, %.5f, %.5f>", v.x, v.y, v.z)
+    -- LSL (string)vector format (d = 5); d = 6: a vector taken from a list (llList2String)
+    local function fmtVec(v: vector, d: number): string
+        return "<" .. monoStr(v.x, d) .. ", " .. monoStr(v.y, d) .. ", " .. monoStr(v.z, d) .. ">"
     end
 
     -- "PROP<n>" command suffix of a prop type ("" for type 0)
@@ -832,8 +852,8 @@ do
                         element(p.trigger, 1),
                         p.object,
                         element(p.group, 1),
-                        fmtVec(p.pos),
-                        fmtVec(p.rot),
+                        fmtVec(p.pos, 6), -- (as upstream's llList2String of its lists)
+                        fmtVec(p.rot, 6),
                         p.point,
                     }, "|"))
                 end
@@ -903,7 +923,7 @@ do
                     p.rot = target_rot
                     local text = "PROP Saved to memory, SITTER " .. element(p.trigger, 0) .. ": PROP" .. ptypeSuffix(p.ptype) .. " "
                         .. element(p.trigger, 1) .. "|" .. name .. "|" .. element(p.group, 1) .. "|"
-                        .. fmtVec(target_pos) .. "|" .. fmtVec(target_rot) .. "|" .. p.point
+                        .. fmtVec(target_pos, 5) .. "|" .. fmtVec(target_rot, 5) .. "|" .. p.point
                     ll.Say(0, text)
                 end
             else
@@ -1102,9 +1122,9 @@ do
         end
     end
 
-    -- LSL (string)float format
+    -- LSL (string)float format (of a 32-bit float)
     local function fstr(f: number): string
-        return string.format("%.6f", f)
+        return monoStr(vector(f, 0, 0).x, 6)
     end
 
     local function get_number_of_scripts(): number

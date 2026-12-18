@@ -1,6 +1,6 @@
 // Helpers shared by the [LS]plugins, [LS]object and [LS]menu tests.
 import { loadLinkset } from '@rezless/vitest'
-import type { World } from '@rezless/vitest'
+import type { RezHold, World } from '@rezless/vitest'
 import { buildFurniture, LS2_SCRIPTS, OWNER, REGION } from '../../helpers/furniture.js'
 import type { Furniture, Avatar } from '../../helpers/furniture.js'
 
@@ -85,3 +85,21 @@ export const names = (f: Furniture) => f.rezzed().map((l) => l.prims[0]!.name).s
 export const FRAME = 1000 / 45
 
 export const propNames = (f: Furniture) => f.rezzed().map((l) => l.prims[0]!.name).sort()
+
+/**
+ * Play a pose by link message, holding the prop it rezzes: the prop turns up late, as on a lagging
+ * region, when the test calls f.turnUp(hold). Returns the hold once the rez waits in it.
+ */
+export function rezLate(f: Furniture, pose: string): RezHold {
+  const hold = f.holdRezzes(undefined, 1)
+  const sit = f.script('[LS]sit')
+  sit.fire('link_message', { sender_num: sit.host.linkNumber, num: 90000, str: pose, id: '' })
+  for (let i = 0; i < 200 && hold.held === 0; i++) f.advance(FRAME)
+  if (hold.held !== 1) throw new Error(`pose ${pose} rezzed no prop`)
+  return hold
+}
+
+/** Let a held prop turn up; returns its script ([LS]object). */
+export function lateProp(f: Furniture, hold: RezHold) {
+  return f.turnUp(hold).allScripts()[0]!
+}

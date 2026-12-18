@@ -1,16 +1,15 @@
 // Limits and hostile input (with rezless's 128 KiB SLua memory limit switched on): big notecards, many
 // avatars, long sessions, hostile link message payloads, malformed notecard lines, other owners' objects.
 //
-// Memory: rezless runs SLua in the real Luau VM and counts its heap (llGetUsedMemory). It only
-// enforces the limit when asked; `enforce` sets SLua's 128 KiB limit (rezless' SLUA_MEMORY_LIMIT) on
-// every script, so running out of memory crashes the script with "not enough memory", as it stops the
-// script in Second Life. Luau's heap count includes garbage the incremental collector has not freed
+// Memory: rezless runs SLua in the real Luau VM and counts its heap (llGetUsedMemory). buildFurniture
+// switches its memory limit on for every script (the world's `memoryLimit`), so running out of SLua's
+// 128 KiB crashes the script with "not enough memory", as it stops the script in Second Life. Luau's heap count includes garbage the incremental collector has not freed
 // yet, and Second Life's exact accounting may differ, so the limits measured here are estimates.
 import { describe, it, expect } from 'vitest'
 import { loadLinkset } from '@rezless/vitest'
 import { buildFurniture, LS2_SCRIPTS, OWNER, REGION } from '../helpers/furniture.js'
 import type { Furniture } from '../helpers/furniture.js'
-import { enforce, errors, survive } from './_helpers.js'
+import { errors, survive } from './_helpers.js'
 
 /** Pose names of a given length, with non-ASCII characters (2 bytes each in UTF-8). */
 function poseName(p: number, len: number) {
@@ -38,7 +37,6 @@ const ANIMS5 = ['anim0', 'anim1', 'anim2', 'anim3', 'anim4', 'smile']
 
 async function loaded(scripts: string[], card: string, sitters = 1) {
   const f = await buildFurniture({ sources: LS2_SCRIPTS, scripts, prims: sitters, notecards: { LSpos: card }, animations: ANIMS5 })
-  enforce(f)
   return f
 }
 
@@ -59,7 +57,7 @@ function uniqueAvatar(f: Furniture, name: string) {
 }
 
 function usedKB(f: Furniture, name: string): number {
-  return (f.script(name) as any).slua.usedMemory() / 1024
+  return f.script(name).usedMemory / 1024
 }
 
 // A full LuaSitter2 setup for two sitters ([LS]menu removes itself next to [LS]sit).
@@ -232,7 +230,6 @@ describe('LuaSitter2 memory limits with big notecards (rezless VM heap, 128 KiB 
       animations: ANIMS5,
       objects: { ball: ['[LS]object'] },
     })
-    enforce(f)
     f.start()
     const plugins = f.script('[LS]plugins')
     let rezzed = 0
@@ -440,7 +437,6 @@ describe('LuaSitter2 hostile link messages (a buggy or malicious LSL plugin)', (
     // fixed: [LS]plugins ignores sitter numbers above 255, [LS]faces those without a sit script
     it(`${script} survives ${num} with sitter number "${str.slice(0, 8)}" / "${id.slice(0, 8)}" (was: padded its seat list to that size)`, async () => {
       const f = await buildFurniture({ sources: LS2_SCRIPTS, scripts: FULL, prims: 2, notecards: { LSpos: SESSION_CARD }, animations: SESSION_ANIMS })
-      enforce(f)
       f.start()
       const s = f.script(script)
       expect(survive(() => {
@@ -454,7 +450,6 @@ describe('LuaSitter2 hostile link messages (a buggy or malicious LSL plugin)', (
   it('the other scripts ignore huge sitter numbers and keys in number fields', async () => {
     const others = FULL.filter((n) => n !== '[LS]plugins' && n !== '[LS]faces')
     const f = await buildFurniture({ sources: LS2_SCRIPTS, scripts: others, prims: 2, notecards: { LSpos: SESSION_CARD }, animations: SESSION_ANIMS })
-    enforce(f)
     f.start()
     const key = '12345678-1234-4234-8234-123456789abc'
     const err = survive(() => {
@@ -487,7 +482,6 @@ describe('LuaSitter2 pathological notecards', () => {
       animations: ['anim1', 'smile'],
       objects: { ball: ['[LS]object'] },
     })
-    enforce(f)
     const err = survive(() => {
       f.start()
       f.click(owner, 'NOTECARD')

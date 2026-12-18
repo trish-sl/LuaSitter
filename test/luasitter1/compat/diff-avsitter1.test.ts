@@ -263,7 +263,9 @@ const DOCS_ANIMS = ['animation1', 'hug_female', 'hug_male']
 
 /** [ADJUST] > [HELPER], sit on the helper, [DUMP]: the ◆ lines of the two sitter scripts and the extras script. */
 async function helperDump() {
-  const card = 'MTYPE 1\n' + DOCS_CARD + '\nPROP Sit1|guitar|<1,0,0>|<0,0,0>'
+  // (SITTER 1's Cuddle position: values whose text depends on LSL's float format, 7 significant digits)
+  const card = 'MTYPE 1\n' + DOCS_CARD.replace('{Cuddle}<1.000000, -0.000050, 0.538680><0.000000, 0.000000, 0.000000>',
+    '{Cuddle}<10.55,-0.35,123.4565><45.05,0.45,-10.55>') + '\nPROP Sit1|guitar|<1,0,0>|<0,0,0>'
   const lines: Record<Kind, string[]> = { av: [], ls: [] }
   for (const kind of ['av', 'ls'] as Kind[]) {
     const f = await build(kind, { card, use: ['sit', 'sit 1', 'adjuster', 'plus'], animations: DOCS_ANIMS, prims: 2, things: { helper: ['helperscript'], guitar: [] } })
@@ -458,8 +460,11 @@ describe('LuaSitter1 vs AVsitter1: differences', () => {
   // them with llList2String, which writes 6 decimals ("<0.000000, -0.000050, 0.582960>"),
   // for adjusted and unadjusted lines alike (not the notecard's own text). LSsit used
   // (string)vector's 5 decimals; it now writes 6 decimals as AVsitter1.
+  // Also FIXED: the 6 decimals were string.format("%.6f"), which rounds the binary value
+  // (45.05 -> "45.049999"); LSL writes 7 significant digits ("45.050000", "123.456500").
   it('DUMP repeats unadjusted position lines as written in the notecard (regression: re-formatted with 5 decimals)', async () => {
     const lines = await helperDump()
+    expect(lines.av.join('\n')).toContain('{Cuddle}<10.550000, -0.350000, 123.456500><45.050000, 0.450000, -10.550000>')
     expect(lines.ls).toEqual(lines.av)
   })
 })

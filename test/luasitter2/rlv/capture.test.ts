@@ -314,8 +314,9 @@ describe('LuaSitter2 [LS]root-RLV relay pings', () => {
     f.sit(bob)
     f.settle(5_000)
     relayConfirms(f, bob)
-    f.stand(bob) // logged off
+    f.logOff(bob) // Bob logs off: he leaves the seat
     f.settle(2_000)
+    f.logOn(bob)
     f.say(bob, RELAY_CHANNEL, ping(f)) // back online, the relay asks the furniture
     expect(f.script('[LS]root-RLV').chat.some((c) => c.text.endsWith(',!pong'))).toBe(false)
     f.broadcast(90015, '', '')
@@ -328,8 +329,9 @@ describe('LuaSitter2 [LS]root-RLV relay pings', () => {
     f.sit(bob)
     f.settle(5_000)
     relayConfirms(f, bob)
-    f.stand(bob) // logged off: the S seat is free again
+    f.logOff(bob) // the S seat is free again
     f.settle(2_000)
+    f.logOn(bob)
     f.say(bob, RELAY_CHANNEL, ping(f))
     expect(f.script('[LS]root-RLV').chat.filter((c) => c.channel === RELAY_CHANNEL).at(-1))
       .toMatchObject({ text: `ping,${bob.key},!pong`, type: 'regionSay' })

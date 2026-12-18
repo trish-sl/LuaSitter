@@ -178,16 +178,9 @@ describe('[LS]sit: [SWAP] when both seats play the same animation', () => {
       prims: opts.prims ?? 1,
       notecards: { LSpos: card },
       animations: opts.animations ?? ['anim1', 'anim2', 'anim3'],
+      ...(opts.memoryLimit !== undefined ? { memoryLimit: opts.memoryLimit } : {}),
     })
     opts.descs?.forEach((d, i) => { f.prims[i]!.description = d })
-    if (opts.memoryLimit) {
-      // SLua's 128 KiB limit, as robustness.test.ts sets it (rezless only measures by default)
-      for (const s of Object.values(f.scripts)) {
-        const e = (s as any).slua
-        e.memoryLimit = 131072
-        e.x.rz_set_memory_limit(e.s, 131072)
-      }
-    }
     f.start()
     return f
   }

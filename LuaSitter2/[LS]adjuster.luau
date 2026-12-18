@@ -44,7 +44,11 @@
       handled like 90030.
     - DUMP goes to chat only: the upstream web "Settings copy"
       (avsitter.com/settings.php) is not used, LuaSitter has no dump server.
-    - FormatFloat uses string.format (same output as upstream).
+    - Floats are written as Second Life's (string)float writes them (monoStr: 7
+      significant digits), so FormatFloat, DUMP lines and the vectors in messages
+      give the same text as upstream. Positions in 90300 / 90301 and "Saved to
+      memory" have 6 decimals ("0" for a sitter without a pose), as upstream's
+      llList2String.
     - FIX: a [DUMP] while a DUMP is still being read out is ignored (two chains
       interleaved their lines); the DUMP ends at "COPY ABOVE", or 10 s without a line.
     - FIX: sold in place (CHANGED_OWNER without on_rez), the script resets as on rez,
@@ -164,9 +168,29 @@ local function orderButtons(b: {string}): {string}
     return out
 end
 
+-- LSL's (string)float as Second Life (Mono) writes it: the float rounded half up to 7
+-- significant digits, then half up to d decimals (6 for a float, 5 inside a (string)vector
+-- or rotation); from 1e6 on, the digits after the 7th are zeros. string.format("%.6f")
+-- rounds the exact binary value instead and keeps every digit (10.55 + 0.05 -> "10.599999",
+-- Mono "10.600000", so FormatFloat(10.55, 1) gave "10.5" instead of "10.6"; 128.123459 ->
+-- "128.12346", Mono "128.12350"), so DUMP lines and vectors in messages differed from AVsitter's. A negative value that rounds to zero loses its sign, except -0.0 itself.
+local function monoStr(f: number, d: number): string -- d: 5 or 6
+    if math.abs(f) < 10 ^ (6 - d) then
+        -- digits past the d-th decimal, or -0.0 (ll.DumpList2String writes it "0.000000",
+        -- LSL "-0.000000"): round the 7 significant digits here
+        local a, b, e = string.match(string.format("%.16e", math.abs(f)), "(%d)%.(.......).*e(.*)") -- 8 digits, exponent
+        local q = 10 ^ (6 - d - (tonumber(e) :: number))
+        local n = (((tonumber(a .. b) :: number) + 5) // 10 + q / 2) // q / 10 ^ d -- 7 digits, then d decimals
+        return string.format(if d == 5 then "%.5f" else "%.6f", if f == 0 then f elseif f < 0 then 0 - n else n) -- (0 - 0 is 0, not -0)
+    end
+    -- larger values, NaN and Infinity: ll.DumpList2String writes them as LSL's (string)float
+    -- does (6 decimals; for d = 5, the 6th is a 0 and is cut)
+    return (string.gsub(ll.DumpList2String({ f }, ""), if d == 5 then "0$" else "$", ""))
+end
+
 -- LSL (string)vector format (5 decimals)
 local function lslVec(v: vector): string
-    return string.format("<%.5f, %.5f, %.5f>", v.x, v.y, v.z)
+    return "<" .. monoStr(v.x, 5) .. ", " .. monoStr(v.y, 5) .. ", " .. monoStr(v.z, 5) .. ">"
 end
 
 -- round a number to single precision (LSL floats are 32-bit; SLua vectors too)
@@ -183,7 +207,7 @@ local function FormatFloat(f: number, num_decimals: number): string
     local sign = (if f > 0 then 1 else 0) - (if f < 0 then 1 else 0)
     local adj = f32(f32(0.5 * 10 ^ -num_decimals) - f32(0.5e-6))
     f = f32(f + sign * adj)
-    local s = string.format("%.6f", f)
+    local s = monoStr(f, 6)
     local ret
     if num_decimals == 0 then
         ret = string.sub(s, 1, #s - 7)
@@ -250,8 +274,9 @@ end
 -- State (sitter tables are 1-based: sitter # n is at index n + 1)
 --------------------------------------------------------------------------
 local OLD_HELPER_METHOD = 0
-local POS_LIST: {vector} = {}
-local ROT_LIST: {vector} = {}
+-- (the number 0 until the sitter's first pose, as upstream: written "0")
+local POS_LIST: {vector | number} = {}
+local ROT_LIST: {vector | number} = {}
 local HELPER_KEY_LIST: {string} = {}
 local SITTER_POSES: {string} = {}
 local SITTERS: {string} = {}
@@ -282,11 +307,19 @@ local function sitterKey(sitter: number): string
 end
 
 local function posOf(sitter: number): vector
-    return POS_LIST[sitter + 1] or ZERO_VECTOR
+    local v = POS_LIST[sitter + 1]
+    return if typeof(v) == "vector" then v else ZERO_VECTOR
 end
 
 local function rotOf(sitter: number): vector
-    return ROT_LIST[sitter + 1] or ZERO_VECTOR
+    local v = ROT_LIST[sitter + 1]
+    return if typeof(v) == "vector" then v else ZERO_VECTOR
+end
+
+-- an entry as upstream's llList2String writes it: a vector with 6 decimals, else "0"
+local function listStr(t: {vector | number}, sitter: number): string
+    local v = t[sitter + 1]
+    return if typeof(v) == "vector" then "<" .. monoStr(v.x, 6) .. ", " .. monoStr(v.y, 6) .. ", " .. monoStr(v.z, 6) .. ">" else "0"
 end
 
 local function Readout_Say(say: string)
@@ -435,7 +468,8 @@ local function convert_to_world_positions(sitter: number): string
     local target_rot = ll.Euler2Rot(rotOf(sitter) * DEG_TO_RAD) * ll.GetRot()
     local target_pos = posOf(sitter) * ll.GetRot() + ll.GetPos()
     -- (LSL (string)rotation format)
-    return lslVec(target_pos) .. "|" .. string.format("<%.5f, %.5f, %.5f, %.5f>", target_rot.x, target_rot.y, target_rot.z, target_rot.s)
+    return lslVec(target_pos) .. "|<" .. monoStr(target_rot.x, 5) .. ", " .. monoStr(target_rot.y, 5) .. ", "
+        .. monoStr(target_rot.z, 5) .. ", " .. monoStr(target_rot.s, 5) .. ">"
 end
 
 local function back_to_menu(sitter: number)
@@ -718,7 +752,7 @@ LLEvents:on("link_message", function(sender: number, num: number, msg: string, i
                         ptype = "POSE"
                         temp_pose_name = string.sub(temp_pose_name, 3) -- an empty name ("P:") is "", as AVsitter (not ll.GetSubString: start > end gives "P:")
                     end
-                    local p, r = lslVec(posOf(i)), lslVec(rotOf(i))
+                    local p, r = listStr(POS_LIST, i), listStr(ROT_LIST, i)
                     ll.MessageLinked(LINK_THIS, 90301, tostring(i), pose .. "|" .. p .. "|" .. r .. "|")
                     ll.Say(0, ptype .. " Saved to memory " .. sitter_text(i) .. ": {" .. temp_pose_name .. "}" .. p .. r)
                 end
@@ -925,7 +959,7 @@ local function controller_listen(id: string, msg: string)
             for i = start, finish - 1 do
                 local anim = chosen_animations[x] or ""
                 ll.Say(0, ptype .. " Added: '" .. msg .. "' using anim '" .. anim .. "' to SITTER " .. i)
-                ll.MessageLinked(LINK_THIS, 90300, tostring(i), prefix .. msg .. "|" .. anim .. "|" .. lslVec(posOf(i)) .. "|" .. lslVec(rotOf(i)))
+                ll.MessageLinked(LINK_THIS, 90300, tostring(i), prefix .. msg .. "|" .. anim .. "|" .. listStr(POS_LIST, i) .. "|" .. listStr(ROT_LIST, i))
                 x += 1
             end
             back_to_menu(active_sitter)
@@ -1027,8 +1061,8 @@ do
     end
     for _ = 1, count do
         table.insert(SITTERS, NULL)
-        table.insert(POS_LIST, ZERO_VECTOR)
-        table.insert(ROT_LIST, ZERO_VECTOR)
+        table.insert(POS_LIST, 0)
+        table.insert(ROT_LIST, 0)
         table.insert(HELPER_KEY_LIST, NULL)
         table.insert(SITTER_POSES, "")
     end

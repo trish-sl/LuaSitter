@@ -8,7 +8,7 @@
     "test": "node run-tests.mjs"
   },
   "devDependencies": {
-    "@rezless/vitest": "0.14.1",
+    "@rezless/vitest": "0.16.0",
     "vitest": "5.1.0"
   }
 }

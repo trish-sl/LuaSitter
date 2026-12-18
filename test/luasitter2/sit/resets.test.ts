@@ -200,16 +200,9 @@ describe('[LS]sit: avatars seated when the scripts reset are taken on again', ()
       prims: opts.prims ?? 1,
       notecards: { LSpos: card },
       animations: opts.animations ?? ['anim1', 'anim2', 'anim3'],
+      ...(opts.memoryLimit !== undefined ? { memoryLimit: opts.memoryLimit } : {}),
     })
     opts.descs?.forEach((d, i) => { f.prims[i]!.description = d })
-    if (opts.memoryLimit) {
-      // SLua's 128 KiB limit, as robustness.test.ts sets it (rezless only measures by default)
-      for (const s of Object.values(f.scripts)) {
-        const e = (s as any).slua
-        e.memoryLimit = 131072
-        e.x.rz_set_memory_limit(e.s, 131072)
-      }
-    }
     f.start()
     return f
   }
@@ -473,6 +466,40 @@ describe('[LS]sit: seat records in linkset data', () => {
     f.sit(alice)
     expect(f.playing(alice)).toEqual(['anim1'])
     expect(records(f)).toEqual({ 'LSsit:1:0': alice.key })
+  })
+
+  it('a creator\'s own linkset data in the furniture, protected or not, is left alone through sits, swaps, stands and resets', async () => {
+    const f = await buildFurniture({
+      sources: LS2_SCRIPTS,
+      scripts: ['[LS]sit', '[LS]sit 1'],
+      prims: 2,
+      notecards: { LSpos: seatCard(2) },
+      animations: ['anim1', 'anim2'],
+      // in the furniture before any script runs, as the creator left it (with stale seat records)
+      linksetData: {
+        'LSsit:1:0': '00000000-0000-0000-0000-00000000beef',
+        'creator:serial': 'A-0001',
+        'creator:secret': { value: 'hidden', password: 'pw' },
+      },
+    })
+    f.start()
+    const lsd = () => f.script('[LS]sit').linksetData
+    const creatorData = () => [lsd().get('creator:serial'), lsd().get('creator:secret')].map((e) => e && { value: e.value, password: e.password })
+    const kept = [{ value: 'A-0001', password: '' }, { value: 'hidden', password: 'pw' }]
+    expect(records(f)).toEqual({}) // the stale record is cleaned on start
+    const alice = f.avatar('Alice')
+    const bob = f.avatar('Bob')
+    f.sit(alice)
+    f.sit(bob)
+    plugin(f, 90030, '0', '1')
+    f.settle(2_000)
+    for (const s of ['[LS]sit', '[LS]sit 1']) f.script(s).reset()
+    f.settle(3_000)
+    expect([f.playing(bob), f.playing(alice)]).toEqual([['anim1'], ['anim2']]) // kept their seats over the reset
+    f.stand(alice)
+    f.stand(bob)
+    expect(records(f)).toEqual({})
+    expect(creatorData()).toEqual(kept)
   })
 
   it('an avatar recorded for two seats (a stale duplicate) keeps the lower seat; the other seat is given as before', async () => {

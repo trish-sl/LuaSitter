@@ -1,7 +1,7 @@
 // LuaSitter1 furniture life: taken and rezzed again, given or sold to a new owner (also in place).
 import { describe, it, expect } from 'vitest'
 import type { Linkset, World } from '@rezless/vitest'
-import { buildFurniture, LS1_SCRIPTS, LS1, REGION, FURNITURE_POS } from '../helpers/furniture.js'
+import { buildFurniture, takeAndRezObject, LS1_SCRIPTS, LS1 } from '../helpers/furniture.js'
 import type { Avatar, Furniture } from '../helpers/furniture.js'
 import { owner, SOURCES } from './_helpers.js'
 
@@ -28,14 +28,9 @@ async function chair() {
   return f
 }
 
-/** Take into inventory and rez again (as `newOwner`), as rezless's viewer fixture does. */
+/** Take into inventory and rez again (as `newOwner`), through the avatars' viewers. */
 function takeAndRez(world: World, linkset: Linkset, newOwner = linkset.owner): Linkset {
-  const saved = linkset.copy()
-  linkset.remove()
-  const obj = saved.copy({ world, region: REGION, owner: newOwner })
-  obj.prims[0]!.params.position = { ...FURNITURE_POS }
-  for (const s of obj.allScripts()) (s as unknown as { queueRez(): void }).queueRez()
-  ;(obj as unknown as { applyStoppedPastWearChanges(): void }).applyStoppedPastWearChanges()
+  const obj = takeAndRezObject(world, linkset, newOwner)
   obj.advanceTime(3_000)
   return obj
 }

@@ -1,5 +1,5 @@
 // Test harness: builds a piece of LuaSitter furniture in a rezless World (rezless
-// 0.14), with avatars, and gives the tests short helpers to drive it.
+// 0.16), with avatars, and gives the tests short helpers to drive it.
 //
 // rezless models what LuaSitter relies on: seated avatars are links after the
 // prims, the permissions of sitters and wearers are granted without a dialog,
@@ -14,10 +14,11 @@ import path from 'node:path'
 import {
   loadLinkset,
   makeInventoryItem,
+  seedRlvInventory,
   InventoryType,
   World,
 } from '@rezless/vitest'
-import type { Script, LoadedLinkset, Experience } from '@rezless/vitest'
+import type { Script, LoadedLinkset, Linkset, Experience, RezHold } from '@rezless/vitest'
 
 export const REPO = fileURLToPath(new URL('../../', import.meta.url))
 export const LS2 = REPO + 'LuaSitter2/'
@@ -90,6 +91,13 @@ export interface FurnitureOptions {
   childScripts?: Record<number, string[]>
   /** Put the notecards and animations in this link instead of the root (with `childScripts`). */
   contentsLink?: number
+  /** Put the `objects` (props) in this link instead of the root, e.g. with [LS]plugins in a child prim. */
+  objectsLink?: number
+  /**
+   * Linkset data in the furniture before any script runs (rezless's linkset definition): a string is
+   * an unprotected value, `{ value, password }` a protected one. As a creator leaves it in the furniture.
+   */
+  linksetData?: Record<string, string | { value: string; password?: string }>
   /** Names of prims by link number (default "Furniture", "Prim 2", ...), for example LockGuard rings. */
   primNames?: Record<number, string>
   /**
@@ -103,6 +111,12 @@ export interface FurnitureOptions {
   objectExperience?: Experience
   /** Count statement hits of the furniture's scripts (`script.coverage`), e.g. to measure work. */
   coverage?: boolean
+  /**
+   * Scripts run out of memory at their limit (SLua 128 KiB) and crash, as in Second Life. It is
+   * the world's setting, so it also applies to props, helpers and relays loaded into its world.
+   * Default: true. (rezless's memory count is an estimate: see test/README.md.)
+   */
+  memoryLimit?: boolean
 }
 
 export interface Furniture extends LoadedLinkset {
@@ -144,6 +158,29 @@ export interface Furniture extends LoadedLinkset {
   sendLinked(script: string, num: number, str: string, id: string): void
   /** Click the furniture (link 1, or a given link) as an avatar. */
   touch(av: Avatar, link?: number): void
+  /**
+   * Log an avatar off (world.logOffAvatar): it leaves its seat (CHANGED_LINK), its worn objects go
+   * to inventory, and scripts read it as no avatar at all (empty names) until it logs on. 1 s passes.
+   */
+  logOff(av: Avatar): void
+  /**
+   * Log an avatar on again (world.logOnAvatar), where it logged off or at `position` in the
+   * furniture's region. It does not sit again; 2 s later its worn objects are worn again (on_rez,
+   * then attach). 3 s pass.
+   */
+  logOn(av: Avatar, position?: { x: number; y: number; z: number }): void
+  /**
+   * Hold the furniture's next `count` rezzes (default: all until released), or those of the item
+   * named `item`: a rez call returns at once, but the object, its scripts' start and the
+   * furniture's object_rez wait for `release()`, as when an object turns up late on a lagging
+   * region (linkset.holdRezzes). `hold.held` counts the rezzes waiting. With `scriptsOnly`, the
+   * object turns up at the rez call and the furniture gets object_rez as usual; only the object's
+   * scripts wait (state_entry, on_rez and what reaches them meanwhile), as when a prop is rezzed on
+   * time on a busy region but its scripts start late.
+   */
+  holdRezzes(item?: string, count?: number, options?: { scriptsOnly?: boolean }): RezHold
+  /** Release a hold and return the first object that turns up (within 200 frames). */
+  turnUp(hold: RezHold): LoadedLinkset['linkset']
   /** Send a link message to every script (like llMessageLinked(LINK_SET, ...) from a plugin in the root prim). */
   broadcast(num: number, str: string, id: string): void
 }
@@ -159,13 +196,6 @@ function avatarKey(): string {
   return `00000000-0000-0000-0000-${avatarCounter.toString(16).padStart(12, '0')}`
 }
 
-/** A deterministic random seed per script name (FNV-1a). */
-function seedOf(name: string): number {
-  let h = 0x811c9dc5
-  for (let i = 0; i < name.length; i++) h = Math.imul(h ^ name.charCodeAt(i), 0x01000193)
-  return (h >>> 0) || 1
-}
-
 export function stripCR(text: string): string {
   return text.replace(/\r/g, '')
 }
@@ -174,8 +204,23 @@ export function notecardFile(path: string): string {
   return stripCR(readFileSync(path, 'utf8'))
 }
 
+/** Every permission (PERM_ALL) in each mask an owner and a next owner have. */
+export const FULL_PERMS = { base: 0x7fffffff, owner: 0x7fffffff, group: 0, everyone: 0, next: 0x7fffffff }
+
+/**
+ * Make an object item and the prims of the object it holds full permission, as a creator's own
+ * props are (rezless 0.16 gives an item made without `permMask` its root prim's next-owner mask,
+ * by default move and transfer only).
+ */
+export function giveFullPermissions(item: ReturnType<typeof makeInventoryItem>): void {
+  item.permMask = { ...FULL_PERMS }
+  for (const prim of item.object?.prims ?? []) prim.permMask = { ...FULL_PERMS }
+}
+
 export async function buildFurniture(opts: FurnitureOptions): Promise<Furniture> {
-  const world = new World({ startUnixTime: 1_700_000_000 })
+  // As in Second Life, scripts run out of memory at their limit (SLua 128 KiB) instead of growing
+  // without bound: every script loaded into this world, unless a test says otherwise.
+  const world = new World({ startUnixTime: 1_700_000_000, memoryLimit: opts.memoryLimit ?? true })
   world.addRegion(REGION, { x: 0, y: 0 })
   world.addAvatar({ region: REGION, key: OWNER, username: 'owner.resident', name: 'Owner Resident', position: NEAR })
 
@@ -199,16 +244,16 @@ export async function buildFurniture(opts: FurnitureOptions): Promise<Furniture>
   }
 
   const creator = opts.scriptCreator ? { creator: opts.scriptCreator } : {}
-  // As in Second Life: each script has its own random sequence (rezless seeds every
-  // script with 1 by default, so copies would pick the same "random" channels) and
-  // runs out of memory at the SLua limit (128 KiB) instead of growing without bound.
-  const scriptOptions = (name: string) => ({ randomSeed: seedOf(name), memoryLimit: true, ...(opts.coverage ? { coverage: true } : {}) })
+  // Each script has its own random sequence, as in Second Life: rezless seeds it from the
+  // prim's key and the script's name, so copies ("[LS]sit 1") and copies of the furniture
+  // draw their own "random" channels.
+  const scriptOptions = () => (opts.coverage ? { coverage: true } : {})
   const scripts = opts.scripts.map((name) => {
     const base = name.replace(/ \d+$/, '')
     const source = opts.sources[base]
     if (!source) throw new Error(`no source for script ${name}`)
     // one spelling per file (mixed / and \ would split its coverage in two)
-    return { name, source: path.normalize(source), ...creator, ...scriptOptions(name) }
+    return { name, source: path.normalize(source), ...creator, ...scriptOptions() }
   })
   const allScripts: { name: string; source: string | typeof INERT; creator?: string }[] = [...scripts]
   for (const name of opts.placeholders ?? []) allScripts.push({ name, source: INERT, ...creator })
@@ -235,11 +280,28 @@ export async function buildFurniture(opts: FurnitureOptions): Promise<Furniture>
       scripts: i === 1 ? [...allScripts, ...child] : child,
       inventory: i === contentsLink ? inventory : [],
       ...(opts.primCreator ? { creator: opts.primCreator } : {}),
-      ...(i === 1 ? { objects } : {}),
+      ...(i === (opts.objectsLink ?? 1) ? { objects } : {}),
     })
   }
 
-  const loaded = await loadLinkset({ world, region: REGION, owner: OWNER, prims, position: FURNITURE_POS })
+  const loaded = await loadLinkset({
+    world, region: REGION, owner: OWNER, prims, position: FURNITURE_POS,
+    ...(opts.linksetData ? { linksetData: opts.linksetData } : {}),
+  })
+  // The creator's own props are full permission (copy, modify and transfer for the next owner too),
+  // as the props a furniture maker puts in their furniture are. rezless gives an object item made
+  // from a definition its root's next-owner mask, and a prim's default next-owner mask is move and
+  // transfer only, which [LS]plugins (rightly) refuses to rez ("must be COPY-OK for NEXT owner").
+  // Tests of no-copy or no-transfer props mock llGetInventoryPermMask or set the masks themselves.
+  for (const item of loaded.prims[(opts.objectsLink ?? 1) - 1]!.inventory) {
+    if (item.type === InventoryType.OBJECT) giveFullPermissions(item)
+  }
+  // the world's avatar, logged on or off (world.avatars leaves out logged-off avatars)
+  const worldAvatar = (av: Avatar) => {
+    const wa = world.avatarByKey(av.key)
+    if (!wa) throw new Error(`no avatar ${av.name}`)
+    return wa
+  }
   const avatars = new Map<string, Avatar>()
   // the avatars seated on the furniture, which rezless numbers as links after the prims
   const seated = (): Avatar[] => loaded.linkset.sitters().map((wa) =>
@@ -405,6 +467,32 @@ export async function buildFurniture(opts: FurnitureOptions): Promise<Furniture>
       loaded.linkset.touch(prim.linkNumber, { avatar: { key: av.key, name: av.name } })
       f.settle()
     },
+    logOff(av: Avatar) {
+      const wa = worldAvatar(av)
+      if (!world.logOffAvatar(wa)) throw new Error(`${av.name} is logged off already`)
+      f.settle()
+    },
+    logOn(av: Avatar, position?: { x: number; y: number; z: number }) {
+      if (!world.logOnAvatar(worldAvatar(av), position ? { region: REGION, position } : {})) {
+        throw new Error(`${av.name} is logged on already`)
+      }
+      f.settle(3_000)
+    },
+    holdRezzes(item?: string, count = Infinity, options: { scriptsOnly?: boolean } = {}) {
+      // rezless asks a hold once per rez whether it takes it
+      let taken = 0
+      return loaded.linkset.holdRezzes((name) => (item === undefined || name === item) && taken < count && ++taken > 0, options)
+    },
+    turnUp(hold: RezHold) {
+      const before = new Set(world.linksets)
+      hold.release()
+      for (let i = 0; i < 200; i++) {
+        loaded.linkset.advanceTime(1000 / 45)
+        const obj = world.linksets.find((l) => !before.has(l))
+        if (obj) return obj
+      }
+      throw new Error('no held object turned up')
+    },
     broadcast(num: number, str: string, id: string) {
       // one llMessageLinked(LINK_SET, ...) from the root prim: every script gets it in the same frame
       loaded.linkset.deliverLinkMessage(loaded.prims[0]!.linkNumber, -1, num, str, id)
@@ -415,6 +503,29 @@ export async function buildFurniture(opts: FurnitureOptions): Promise<Furniture>
     },
   }
   return f
+}
+
+/**
+ * Take an object into its owner's inventory and rez it again from there, as `newOwner` (a gift or
+ * a sale of a copy: the item is put in their inventory as it was taken) or as the owner, through
+ * the avatars' viewers (rezless world.attemptAvatarTake / attemptAvatarRez). As in Second Life,
+ * the take stands its sitters up; the rezzed copy has new keys, its scripts get on_rez (and
+ * changed(CHANGED_OWNER) for a new owner, and CHANGED_LINK for a seat someone sat on), and keep
+ * their state. Both avatars must be in the world, near enough to reach `position`.
+ */
+export function takeAndRezObject(world: World, linkset: Linkset, newOwner = linkset.owner, position = FURNITURE_POS): Linkset {
+  const owner = world.avatarByKey(linkset.owner)
+  const rezzer = world.avatarByKey(newOwner)
+  if (!owner || !rezzer) throw new Error('takeAndRezObject: the owner and the new owner must be avatars of the world')
+  const take = world.attemptAvatarTake(owner, linkset.prims[0]!)
+  if (take.status !== 'taken') throw new Error(`take refused: ${take.reason ?? take.status}`)
+  seedRlvInventory(rezzer, {
+    sharedRootId: null,
+    entries: [{ id: 'taken', kind: 'item', parentId: null, name: linkset.prims[0]!.name, object: take.object!, assetType: 'object' }],
+  })
+  const rez = world.attemptAvatarRez(rezzer, 'taken', { ...position })
+  if (rez.status !== 'rezzed') throw new Error(`rez refused: ${rez.reason ?? rez.status}`)
+  return rez.object!
 }
 
 /** Button labels of a dialog in reading order (rezless gives them in llDialog order). */

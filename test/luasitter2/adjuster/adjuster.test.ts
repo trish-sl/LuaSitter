@@ -54,7 +54,8 @@ describe('LuaSitter2 [LS]adjuster', () => {
     f.settle(3_000)
     f.click(owner, '[SAVE]')
     f.settle(2_000)
-    expect(said(f).some((t) => t.includes('POSE Saved to memory') && t.includes('{Sit1}<0.00000, 0.00000, 0.70000>'))).toBe(true)
+    // 6 decimals, as AVsitter's llList2String of its position list; 0.700001: 25.7 - 25 in 32-bit floats
+    expect(said(f).some((t) => t.includes('POSE Saved to memory') && t.includes('{Sit1}<0.000000, 0.000000, 0.700001>'))).toBe(true)
   })
 
   it('[NEW] > [POSE] adds a pose with the chosen animation and name', async () => {

@@ -106,9 +106,10 @@ describe('LuaSitter1 SYNC + [HELPER]', () => {
     f.settle(2_000)
     f.touch(owner)
     f.click(owner, '[ADJUST]')
-    // "LSsit 1" is busy (for example re-reading the notecard): it sends no 90130 answer
+    // "LSsit 1" is busy (for example re-reading the notecard): it sends no 90130 answer (its other
+    // link messages still go out)
     const quiet = f.script('LSsit 1')
-    quiet.mock('llMessageLinked', () => undefined)
+    quiet.mock('llMessageLinked', (ctx, args) => (args[1] === 90130 ? undefined : ctx.callOriginal()))
     f.click(owner, '[HELPER]') // 1 s passes
     expect(f.seated.map((a) => a.key)).toEqual([OWNER]) // waiting for the poses
     f.settle(1_500)

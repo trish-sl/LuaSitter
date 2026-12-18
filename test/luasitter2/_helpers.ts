@@ -18,30 +18,8 @@ export async function twoSitters(card: string, extra: string[] = [], animations 
     notecards: { LSpos: card },
     animations,
   })
-  distinctRandom(f)
   f.start()
   return f
-}
-
-/**
- * rezless seeds every script's llFrand with the same seed (1), so "[LS]sit" and
- * "[LS]sit 1" draw the same "random" dialog channels. In Second Life each script gets
- * its own random numbers: give each script its own sequence, so that the channels
- * differ as they do in-world.
- */
-export function distinctRandom(f: Furniture) {
-  let seed = 7
-  for (const s of Object.values(f.scripts)) {
-    let state = (seed += 7919) >>> 0
-    const next = () => {
-      state = (state + 0x6d2b79f5) >>> 0
-      let t = state
-      t = Math.imul(t ^ (t >>> 15), t | 1)
-      t ^= t + Math.imul(t ^ (t >>> 7), t | 61)
-      return ((t ^ (t >>> 14)) >>> 0) / 4294967296
-    }
-    s.mock('llFrand', (_ctx: unknown, args: unknown[]) => Number(args[0]) * next())
-  }
 }
 
 export const CARD = `SITTER 0
@@ -80,16 +58,8 @@ export function expressions(f: Furniture, av: Avatar): string[] {
 
 export const FRAME = 1000 / 45
 
-/** SLua's memory limit, as rezless models it (see robustness.test.ts). */
+/** SLua's memory limit (128 KiB), which buildFurniture switches on for every script by default. */
 export const SLUA_LIMIT = 131072
-
-export function enforce(f: Furniture) {
-  for (const s of Object.values(f.scripts)) {
-    const e = (s as any).slua
-    e.memoryLimit = SLUA_LIMIT
-    e.x.rz_set_memory_limit(e.s, SLUA_LIMIT)
-  }
-}
 
 /** Run `fn`; a script crashing on its memory limit makes rezless throw: return the error instead. */
 export function survive(fn: () => void): string {
@@ -139,16 +109,9 @@ export async function build(card: string, opts: { scripts?: string[]; prims?: nu
     prims: opts.prims ?? 1,
     notecards: { LSpos: card },
     animations: opts.animations ?? ['anim1', 'anim2', 'anim3'],
+    ...(opts.memoryLimit !== undefined ? { memoryLimit: opts.memoryLimit } : {}),
   })
   opts.descs?.forEach((d, i) => { f.prims[i]!.description = d })
-  if (opts.memoryLimit) {
-    // SLua's 128 KiB limit, as robustness.test.ts sets it (rezless only measures by default)
-    for (const s of Object.values(f.scripts)) {
-      const e = (s as any).slua
-      e.memoryLimit = 131072
-      e.x.rz_set_memory_limit(e.s, 131072)
-    }
-  }
   f.start()
   return f
 }

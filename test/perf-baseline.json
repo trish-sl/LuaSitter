@@ -1,13 +1,13 @@
 {
   "code": {
-    "LuaSitter1/LSadjuster.luau": 14997,
+    "LuaSitter1/LSadjuster.luau": 15783,
     "LuaSitter1/LShelper-script.luau": 7938,
-    "LuaSitter1/LSplus.luau": 23452,
+    "LuaSitter1/LSplus.luau": 24189,
     "LuaSitter1/LSprop.luau": 463,
     "LuaSitter1/LSroot-security.luau": 2388,
-    "LuaSitter1/LSroot.luau": 710,
+    "LuaSitter1/LSroot.luau": 786,
     "LuaSitter1/LSselect.luau": 8070,
-    "LuaSitter1/LSsit.luau": 26657,
+    "LuaSitter1/LSsit.luau": 27641,
     "LuaSitter1/LSsittarget-add.luau": 2736,
     "LuaSitter2/Plugins/LScamera/[LS]camera.luau": 8668,
     "LuaSitter2/Plugins/LScommands/[LS]commands.luau": 8506,
@@ -22,13 +22,13 @@
     "LuaSitter2/Plugins/LSoptions/[LS]options.luau": 13595,
     "LuaSitter2/Plugins/LSplugins/[LS]menu.luau": 18776,
     "LuaSitter2/Plugins/LSplugins/[LS]object.luau": 7383,
-    "LuaSitter2/Plugins/LSplugins/[LS]plugins.luau": 33612,
+    "LuaSitter2/Plugins/LSplugins/[LS]plugins.luau": 34417,
     "LuaSitter2/Utilities/LS-notecard-tools.luau": 18272,
     "LuaSitter2/Utilities/LS-setup-checker.luau": 30021,
     "LuaSitter2/Utilities/Updater/LS-update-receiver.luau": 6880,
     "LuaSitter2/Utilities/Updater/LS-update-sender.luau": 20616,
-    "LuaSitter2/[LS]adjuster.luau": 28456,
-    "LuaSitter2/[LS]helperscript.luau": 9906,
+    "LuaSitter2/[LS]adjuster.luau": 29566,
+    "LuaSitter2/[LS]helperscript.luau": 10705,
     "LuaSitter2/[LS]root-security.luau": 6362,
     "LuaSitter2/[LS]root.luau": 352,
     "LuaSitter2/[LS]select.luau": 9577,
@@ -37,12 +37,12 @@
   "work": {
     "LuaSitter2 [LS]sit": 13586,
     "LuaSitter2 [LS]sit 1": 6207,
-    "LuaSitter2 [LS]plugins": 3796,
+    "LuaSitter2 [LS]plugins": 3797,
     "LuaSitter2 [LS]faces": 3958,
     "LuaSitter2 [LS]camera": 1345,
     "LuaSitter2 [LS]camera 1": 1318,
-    "LuaSitter1 LSsit": 2985,
-    "LuaSitter1 LSsit 1": 1445,
-    "LuaSitter1 LSplus": 992
+    "LuaSitter1 LSsit": 3016,
+    "LuaSitter1 LSsit 1": 1476,
+    "LuaSitter1 LSplus": 993
   }
 }

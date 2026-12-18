@@ -295,21 +295,12 @@ describe('LuaSitter2 LS-setup-checker NOTECARD', () => {
 describe('LS-setup-checker NOTECARD: big sections', () => {
   const owner: Avatar = { key: OWNER, name: 'Owner Resident' }
 
-  /** SLua's 128 KiB memory limit on the checker (rezless measures it but does not enforce it by default). */
-  function enforce(f: Furniture) {
-    for (const s of [f.script('LS-setup-checker')]) {
-      const e = (s as any).slua
-      e.memoryLimit = 131072
-      e.x.rz_set_memory_limit(e.s, 131072)
-    }
-  }
   async function check(card: string, sitters: number) {
     // the sit scripts are only present (they could not hold such cards): the checker counts them
     const sits = ['[LS]sit', ...Array.from({ length: sitters - 1 }, (_, i) => `[LS]sit ${i + 1}`)]
     const f = await buildFurniture({
       sources: LS2_SCRIPTS, scripts: ['LS-setup-checker'], placeholders: sits, notecards: { LSpos: card }, animations: ['anim1'],
-    })
-    enforce(f)
+    }) // the checker runs out of memory at SLua's 128 KiB limit (buildFurniture's default)
     f.start()
     const c = f.script('LS-setup-checker')
     if (f.dialogsFor(owner).length === 0) f.touch(owner)

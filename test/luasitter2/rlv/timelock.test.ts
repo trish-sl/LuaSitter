@@ -243,8 +243,9 @@ describe('[LS]root-RLV: timelock with real relays', () => {
     expect(saidLocal(f)).toContain('Bob Resident was captured!')
     f.sit(alice) // keeps the furniture occupied, so the countdown goes on
     f.settle(2_000)
-    f.stand(bob) // Bob crashes / logs off
+    f.logOff(bob) // Bob crashes / logs off
     f.settle(90_000) // the timelock (1 min) runs out meanwhile
+    f.logOn(bob) // his relay is worn again
     f.say(bob, RELAY_CHANNEL, pingOf(f)) // Bob is back: his relay asks the furniture
     expect(ponged(f, bob)).toBe(false)
   })
@@ -255,8 +256,9 @@ describe('[LS]root-RLV: timelock with real relays', () => {
     const bob = await rlvAvatar(f, 'Bob')
     f.sit(bob)
     f.settle(5_000)
-    f.stand(bob)
+    f.logOff(bob)
     f.settle(10_000)
+    f.logOn(bob)
     f.say(bob, RELAY_CHANNEL, pingOf(f))
     expect(ponged(f, bob)).toBe(true)
   })
@@ -370,7 +372,7 @@ describe('[LS]root-RLV: release before the notecard reset, away captives on time
     f.settle(5_000)
     f.sit(alice)
     f.settle(2_000)
-    f.stand(bob)
+    f.logOff(bob) // away: logged off
     f.settle(90_000)
     expect(relayed(f, bob)).toContain('!release')
     expect(hover(f)).not.toContain('Bob Resident')
@@ -440,48 +442,57 @@ end)
     .map((c) => c.text.slice(`RLV,${av.key},`.length))
   /** What llKey2Name last answered [LS]root-RLV for an avatar. */
   const nameNow = (f: Furniture, av: Avatar) => rlv(f).callsOf('llKey2Name').filter((c) => String(c.args[0]) === av.key).at(-1)?.returned
-  /** Bob, captured on sit; Alice sits too (keeps the timelock counting); then Bob teleports to another region
-   * (which knows his name for about 49 s more, as in Second Life; after that llKey2Name answers ""). */
-  async function bobAway(settings: string, awayMs = 3_000) {
-    const f = await cage(settings)
-    const bob = await rlvAvatar(f, 'Bob')
-    const alice = f.avatar('Alice')
-    f.sit(bob)
-    f.settle(5_000)
-    expect(saidLocal(f)).toContain('Bob Resident was captured!')
-    f.sit(alice)
-    f.settle(2_000)
-    const wb = f.world.avatars.find((a) => a.key === bob.key)!
-    expect(f.world.teleportAvatar(wb, { x: 2048 + 128, y: 128, z: 30 })).toBe(true)
-    f.settle(awayMs)
-    expect(f.seated.map((a) => a.key)).toEqual([alice.key])
-    return { f, bob, alice }
+  for (const away of ['teleports to another region', 'logs off'] as const) {
+    describe(`the captive ${away}`, () => {
+      /** Bob, captured on sit; Alice sits too (keeps the timelock counting); then Bob leaves: he teleports to
+       * another region (which knows his name for about 49 s more, as in Second Life; after that llKey2Name
+       * answers ""), or he logs off (no name at once). `awayMs`: how long he has been away. */
+      async function bobAway(settings: string, awayMs = 3_000) {
+        const f = await cage(settings)
+        const bob = await rlvAvatar(f, 'Bob')
+        const alice = f.avatar('Alice')
+        f.sit(bob)
+        f.settle(5_000)
+        expect(saidLocal(f)).toContain('Bob Resident was captured!')
+        f.sit(alice)
+        f.settle(2_000)
+        if (away === 'logs off') {
+          f.logOff(bob)
+        } else {
+          const wb = f.world.avatars.find((a) => a.key === bob.key)!
+          expect(f.world.teleportAvatar(wb, { x: 2048 + 128, y: 128, z: 30 })).toBe(true)
+        }
+        f.settle(awayMs)
+        expect(f.seated.map((a) => a.key)).toEqual([alice.key])
+        return { f, bob, alice }
+      }
+
+      it('while away, the hover text still lists the name recorded at capture', async () => {
+        const { f } = await bobAway('ROLES D|S\nTIMELOCK 5', 60_000)
+        expect(hover(f)).toContain('Captive:\n"Bob Resident"')
+      })
+
+      it('timelock expiry: "<name at capture> was released." and the relay is told !release', async () => {
+        const { f, bob } = await bobAway('ROLES D|S\nTIMELOCK 2')
+        const n = relayed(f, bob).length
+        f.settle(150_000) // the 2 minutes run out about 110 s after Bob left
+        expect(saidLocal(f).filter((t) => t.endsWith('was released.'))).toEqual(['Bob Resident was released.'])
+        expect(nameNow(f, bob)).toBe('') // the release asked for the name: unknown, Bob is away
+        expect(relayed(f, bob).slice(n)).toContain('!release')
+        expect(hover(f)).toBe('')
+      })
+
+      it('[STOP] from the pose menu (90100): "<name at capture> was released." and !release', async () => {
+        const { f, bob } = await bobAway('ROLES D|S', 60_000)
+        const n = relayed(f, bob).length
+        f.broadcast(90100, '0|[STOP]', 'a-plugin') // not an avatar key: stops as in AVsitter
+        f.settle(3_000)
+        expect(saidLocal(f).filter((t) => t.endsWith('was released.'))).toEqual(['Bob Resident was released.'])
+        expect(nameNow(f, bob)).toBe('') // the release asked for the name: unknown, Bob is away
+        expect(relayed(f, bob).slice(n)).toContain('!release')
+        expect(hover(f)).toBe('')
+        expect(f.seated).toEqual([])
+      })
+    })
   }
-
-  it('while away, the hover text still lists the name recorded at capture', async () => {
-    const { f } = await bobAway('ROLES D|S\nTIMELOCK 5', 60_000)
-    expect(hover(f)).toContain('Captive:\n"Bob Resident"')
-  })
-
-  it('timelock expiry: "<name at capture> was released." and the relay is told !release', async () => {
-    const { f, bob } = await bobAway('ROLES D|S\nTIMELOCK 2')
-    const n = relayed(f, bob).length
-    f.settle(150_000) // the 2 minutes run out about 110 s after Bob left
-    expect(saidLocal(f).filter((t) => t.endsWith('was released.'))).toEqual(['Bob Resident was released.'])
-    expect(nameNow(f, bob)).toBe('') // the release asked for the name: unknown, Bob is away
-    expect(relayed(f, bob).slice(n)).toContain('!release')
-    expect(hover(f)).toBe('')
-  })
-
-  it('[STOP] from the pose menu (90100): "<name at capture> was released." and !release', async () => {
-    const { f, bob } = await bobAway('ROLES D|S', 60_000)
-    const n = relayed(f, bob).length
-    f.broadcast(90100, '0|[STOP]', 'a-plugin') // not an avatar key: stops as in AVsitter
-    f.settle(3_000)
-    expect(saidLocal(f).filter((t) => t.endsWith('was released.'))).toEqual(['Bob Resident was released.'])
-    expect(nameNow(f, bob)).toBe('') // the release asked for the name: unknown, Bob is away
-    expect(relayed(f, bob).slice(n)).toContain('!release')
-    expect(hover(f)).toBe('')
-    expect(f.seated).toEqual([])
-  })
 })

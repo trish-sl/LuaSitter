@@ -345,9 +345,9 @@ describe('LuaSitter1 LSadjuster helper mode', () => {
     const f = await workshop()
     helperMode(f)
     // place the seated owner by hand, half a metre beside and one metre above the furniture
-    f.script('LSadjuster').mock('llGetObjectDetails', (_ctx, args) => {
+    f.script('LSadjuster').mock('llGetObjectDetails', (ctx, args) => {
       if (String(args[0]) === OWNER) return [{ x: 128, y: 128.5, z: 26 }, { x: 0, y: 0, z: 0, s: 1 }]
-      return [{ x: 128, y: 128, z: 25 }, { x: 0, y: 0, z: 0, s: 1 }]
+      return ctx.callOriginal() // the furniture where it really is
     })
     f.click(owner, '[SAVE]')
     f.settle(2_000)
@@ -494,11 +494,11 @@ describe('LuaSitter1 LSadjuster and LShelper', () => {
     f.click(owner, '[SAVE]')
     f.settle(3_000)
     // [SAVE] reads the owner sitting on the helper (it moves with the helper, 0.7 m above
-    // the furniture now). rezless reports the avatar exactly at the helper's sit target,
-    // 0.35 m lower. In-world: Second Life reports a seated avatar 0.35 m above its sit
-    // target (sit target <0,0,0.5> reads <0,0,0.85>), which the helper's <0,0,-0.35> sit
-    // target cancels, so in-world the saved height is 0.7 m.
-    expect(dump(f)).toContain('{Sit1}<0.000000, 0.000000, 0.350000><0.000000, 0.000000, 0.000000>')
+    // the furniture now). As in Second Life, a seated avatar is reported 0.35 m above an
+    // unturned sit target (target + <0,0,0.4> - llRot2Up(rot) * 0.05: <0,0,0.5> reads
+    // <0,0,0.85>), which the helper's <0,0,-0.35> sit target cancels: the saved height is
+    // 0.7 m, as measured in-world.
+    expect(dump(f)).toContain('{Sit1}<0.000000, 0.000000, 0.700000><0.000000, 0.000000, 0.000000>')
   })
 })
 

@@ -2,7 +2,7 @@
 // stands, BUTTON props, permission checks, PROP3, DUMP, swaps, props with [LS]menu.
 import { describe, it, expect } from 'vitest'
 import { buildFurniture, LS2_SCRIPTS } from '../../helpers/furniture.js'
-import { balls, FRAME, names, plugins, POSES, propChair, propNames, PROPS, said } from './_helpers.js'
+import { balls, FRAME, lateProp, names, plugins, POSES, propChair, propNames, PROPS, rezLate, said } from './_helpers.js'
 
 async function furniture(card: string, opts: { notecards?: Record<string, string>; scripts?: string[]; sitters?: number; sounds?: boolean } = {}) {
   const sitters = opts.sitters ?? 1
@@ -115,6 +115,31 @@ describe('LuaSitter2 [LS]plugins props', () => {
     expect(f.rezzed()).toHaveLength(0)
   })
 
+  it('the prop item\'s own next-owner permissions are checked: no copy (a new prim\'s default), or an attachment prop without transfer', async () => {
+    const PERM_MOVE = 0x80000, PERM_TRANSFER = 0x2000, PERM_MODIFY = 0x4000, PERM_COPY = 0x8000
+    const nextMask = (f: Awaited<ReturnType<typeof furniture>>, next: number) => {
+      const item = f.prims[0]!.inventory.find((i) => i.name === 'ball')!
+      item.permMask = { ...item.permMask, next }
+    }
+    // left as a new prim is made: move and transfer for the next owner
+    const f = await furniture(`${POSES}\nPROP Sit2|ball|G1|<0,0,1>|<0,0,0>`)
+    nextMask(f, PERM_MOVE | PERM_TRANSFER)
+    const alice = f.avatar('Alice')
+    f.sit(alice)
+    f.click(alice, 'Sit2')
+    expect(said(f)).toContain("Can't rez 'ball'. Props and their content must be COPY-OK  for NEXT owner")
+    expect(f.rezzed()).toHaveLength(0)
+    // copy, but no transfer: fine for a PROP, refused for an attachment prop
+    const g = await furniture(`${POSES}\nPROP Sit2|ball|G1|<0,0,1>|<0,0,0>\nPROP1 Sit3|ball|G2|<0,0,1>|<0,0,0>|chest`)
+    nextMask(g, PERM_MOVE | PERM_MODIFY | PERM_COPY)
+    const bob = g.avatar('Bob')
+    g.sit(bob)
+    g.click(bob, 'Sit2')
+    expect(names(g)).toEqual(['ball'])
+    g.click(bob, 'Sit3')
+    expect(said(g)).toContain("Can't rez 'ball'. Attachment props and their content must be COPY-TRANSFER  for NEXT owner")
+  })
+
   it('an attachment prop must be copy and transfer', async () => {
     const f = await furniture(`${POSES}\nPROP1 Sit2|ball|G1|<0,0,1>|<0,0,0>|chest`)
     plugins(f).mock('llGetInventoryPermMask', () => 0x8000) // copy only
@@ -186,8 +211,8 @@ describe('LuaSitter2 [LS]plugins props', () => {
     f.settle(2_000)
     const out = f.linked().filter((m) => m.num === 90022 || m.num === 90021).map((m) => `${m.num} ${m.str}`)
     expect(out).toEqual([
-      '90022 PROP Sit2|ball|G1|<0.00000, 0.00000, 1.00000>|<0.00000, 0.00000, 0.00000>|',
-      '90022 PROP1 Sit3|cube|G2|<0.00000, 0.50000, 1.00000>|<0.00000, 0.00000, 90.00000>|right hand',
+      '90022 PROP Sit2|ball|G1|<0.000000, 0.000000, 1.000000>|<0.000000, 0.000000, 0.000000>|',
+      '90022 PROP1 Sit3|cube|G2|<0.000000, 0.500000, 1.000000>|<0.000000, 0.000000, 90.000000>|right hand',
       '90021 0',
     ])
   })
@@ -341,26 +366,16 @@ PROP Sit3|cube|G1|<0,0,1>|<0,0,0>`
   // when the furniture is gone. Fix: when a prop reports REZ for a sitter who is gone
   // (or a pose no longer played), answer with REM_INDEX|<id>. Only the furniture side
   // changes; the chat protocol and notecards stay as they are.
-  // rezless difference: the late start is emulated by stopping the prop's script
-  // between the rez and its on_rez, and starting it again after the sitter stood.
-  it('a prop whose script starts only after its sitter stood up is removed (BUG: late REZ never answered)', async () => {
+  // The prop is held (linkset.holdRezzes) and turns up only after the sitter stood.
+  it('a prop that turns up only after its sitter stood up is removed (BUG: late REZ never answered)', async () => {
     const f = await plugins(card, {}, props)
     const alice = f.avatar('Alice')
     f.sit(alice)
-    const sit = f.script('[LS]sit')
-    sit.fire('link_message', { sender_num: sit.host.linkNumber, num: 90000, str: 'Sit2', id: '' })
-    let prop = f.rezzed()[0]
-    for (let i = 0; i < 200 && !prop; i++) {
-      f.advance(FRAME)
-      prop = f.rezzed()[0]
-    }
-    expect(prop).toBeDefined()
-    const obj = prop!.allScripts()[0]!
-    expect(obj.chat.map((c) => c.text)).toEqual([]) // not started yet: has not said REZ
-    obj.running = false
+    const hold = rezLate(f, 'Sit2')
+    expect(f.rezzed()).toHaveLength(0) // not there yet
     f.stand(alice)
     f.settle(3_000)
-    obj.running = true
+    const obj = lateProp(f, hold)
     f.settle(15_000)
     expect(obj.chat.map((c) => c.text)).toContain('REZ|0')
     expect(f.rezzed()).toHaveLength(0)
@@ -476,5 +491,57 @@ describe('[LS]plugins / [LS]camera: vectors with text after a number', () => {
     const root = f.linkset.prims[0]!.regionPosition()
     expect(focus.z - root.z).toBeCloseTo(2.4, 3)
     expect(focus.y - root.y).toBeCloseTo(-1.2, 3)
+  })
+})
+
+// [LS]sit and [LS]plugins in a child prim ([LS]root in the root prim), with the props in that prim.
+// In Second Life a prop's OBJECT_REZZER_KEY is the prim whose script rezzed it, not the root
+// (rezless 0.16 models this): [LS]object and [LS]plugins must accept that prim as the furniture.
+describe('[LS]plugins in a child prim', () => {
+  async function childPlugins(card: string) {
+    const f = await buildFurniture({
+      sources: LS2_SCRIPTS,
+      scripts: ['[LS]root'],
+      childScripts: { 2: ['[LS]sit', '[LS]plugins'] },
+      contentsLink: 2,
+      objectsLink: 2,
+      prims: 2,
+      notecards: { LSpos: card },
+      animations: ['anim1', 'anim2', 'anim3'],
+      objects: PROPS,
+    })
+    f.start()
+    return f
+  }
+
+  it('props are rezzed, kept while the furniture is there, and removed with the pose, on standing and when the furniture goes', async () => {
+    const f = await childPlugins(`${POSES}\nPROP Sit2|ball|G1|<0,0,1>|<0,0,0>`)
+    const alice = f.avatar('Alice')
+    f.sit(alice)
+    f.click(alice, 'Sit2')
+    expect(names(f)).toEqual(['ball'])
+    const prop = f.rezzed()[0]!
+    expect(prop.rez?.rezzerKey).toBe(f.prims[1]!.key) // rezzed by the child prim
+    // the "rezzer gone" watchdog (every 10 s) finds the furniture's prim
+    f.settle(25_000)
+    expect(prop.dead).toBe(false)
+    // REM_* from the child prim are obeyed
+    f.click(alice, 'Sit1')
+    f.settle(3_000)
+    expect(names(f)).toEqual([])
+    f.touch(alice)
+    f.click(alice, 'Sit2')
+    expect(names(f)).toEqual(['ball'])
+    f.stand(alice)
+    f.settle(3_000)
+    expect(names(f)).toEqual([])
+    // sitting again, then the furniture is deleted: the prop's watchdog derezzes it
+    f.sit(alice)
+    f.click(alice, 'Sit2')
+    expect(names(f)).toEqual(['ball'])
+    const last = f.rezzed()[0]!
+    f.linkset.remove()
+    last.advanceTime(11_000)
+    expect(last.dead).toBe(true)
   })
 })

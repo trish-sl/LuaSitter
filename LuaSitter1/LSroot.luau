@@ -32,7 +32,9 @@ end)
 
 LLEvents:on("touch_end", function(events: { DetectedEvent })
     if ll.GetLinkNumber() == 1 and not hasSitterScript() then
-        local held = string.format("%.6f", ll.GetTime() - touch_start_time)
+        -- (string)llGetTime() as upstream: a 32-bit float in LSL's float format (a float
+        -- taken from a list is written the same way)
+        local held = ll.DumpList2String({ vector(ll.GetTime() - touch_start_time, 0, 0).x }, "")
         ll.MessageLinked(LINK_ALL_OTHERS, 90005, held, tostring(events[1]:getKey()))
     end
 end)

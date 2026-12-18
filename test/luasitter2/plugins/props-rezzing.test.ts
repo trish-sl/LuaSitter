@@ -5,7 +5,7 @@ import { loadLinkset } from '@rezless/vitest'
 import type { Linkset } from '@rezless/vitest'
 import { buildFurniture, LS2_SCRIPTS, REGION } from '../../helpers/furniture.js'
 import type { Furniture } from '../../helpers/furniture.js'
-import { balls, FRAME, POSES, propChair, propChannel, propNames, talker } from './_helpers.js'
+import { balls, FRAME, lateProp, POSES, propChair, propChannel, propNames, rezLate, talker } from './_helpers.js'
 
 async function plugins(card: string, notecards: Record<string, string> = {}, objects?: Record<string, string[]>) {
   const f = await buildFurniture({
@@ -21,22 +21,6 @@ async function plugins(card: string, notecards: Record<string, string> = {}, obj
 
 const propEvents = (f: Furniture) => f.linked().filter((m) => m.num === 90500).map((m) => m.str.split('|')[0]!)
 
-/** Plays a pose by link message and returns the prop once rezzed, before its script said REZ. */
-function rezUnstarted(f: Furniture, pose: string) {
-  const sit = f.script('[LS]sit')
-  sit.fire('link_message', { sender_num: sit.host.linkNumber, num: 90000, str: pose, id: '' })
-  let prop = f.rezzed()[0]
-  for (let i = 0; i < 200 && !prop; i++) {
-    f.advance(FRAME)
-    prop = f.rezzed()[0]
-  }
-  expect(prop).toBeDefined()
-  const obj = prop!.allScripts()[0]!
-  expect(obj.chat.map((c) => c.text)).toEqual([])
-  obj.running = false
-  return obj
-}
-
 /** A link message to one script, as from its own prim, followed by one frame (not a whole second). */
 function fire(f: Furniture, script: string, num: number, str: string, id: string) {
   const s = f.script(script)
@@ -50,40 +34,41 @@ PROP Sit2|ball|G1|<0,0,1>|<0,0,0>
 PROP3 Sit3|cube|G2|<0,0,1>|<0,0,0>`
   const props = { ball: ['[LS]object'], cube: ['[LS]object'] }
 
-  it('a prop whose script starts after its pose changed is removed, and sends no 90500 REZ', async () => {
+  it('a prop that turns up after its pose changed is removed, and sends no 90500 REZ', async () => {
     const f = await plugins(card, {}, props)
     const alice = f.avatar('Alice')
     f.sit(alice)
-    const obj = rezUnstarted(f, 'Sit2')
+    const hold = rezLate(f, 'Sit2')
     f.click(alice, 'Sit1')
     f.settle(3_000)
-    obj.running = true
+    const obj = lateProp(f, hold)
     f.settle(5_000)
     expect(obj.chat.map((c) => c.text)).toContain('REZ|0')
     expect(f.rezzed()).toHaveLength(0)
     expect(propEvents(f)).not.toContain('REZ')
   })
 
-  it('a prop whose script starts late while its pose still plays stays, with its 90500 REZ', async () => {
+  it('a prop that turns up late while its pose still plays stays, with its 90500 REZ', async () => {
     const f = await plugins(card, {}, props)
     const alice = f.avatar('Alice')
     f.sit(alice)
-    const obj = rezUnstarted(f, 'Sit2')
+    const hold = rezLate(f, 'Sit2')
     f.settle(2_000)
-    obj.running = true
+    expect(propNames(f)).toEqual([])
+    lateProp(f, hold)
     f.settle(5_000)
     expect(propNames(f)).toEqual(['ball'])
     expect(propEvents(f)).toContain('REZ')
   })
 
-  it('a PROP3 (kept after its pose) whose script starts late after a pose change stays', async () => {
+  it('a PROP3 (kept after its pose) that turns up late after a pose change stays', async () => {
     const f = await plugins(card, {}, props)
     const alice = f.avatar('Alice')
     f.sit(alice)
-    const obj = rezUnstarted(f, 'Sit3')
+    const hold = rezLate(f, 'Sit3')
     f.click(alice, 'Sit1')
     f.settle(3_000)
-    obj.running = true
+    lateProp(f, hold)
     f.settle(5_000)
     expect(propNames(f)).toEqual(['cube'])
   })
@@ -120,25 +105,12 @@ describe('[LS]plugins props rezzing late', () => {
   {Sit1}<0,0,0.5><0,0,0>
   {Sit2}<0,0,0.5><0,0,0>`
 
-  /** Plays a pose by link message and returns the newest prop's script, stopped before it said REZ. */
-  function rezUnstarted(f: Furniture, pose: string, before: number) {
-    const sit = f.script('[LS]sit')
-    sit.fire('link_message', { sender_num: sit.host.linkNumber, num: 90000, str: pose, id: '' })
-    for (let i = 0; i < 200 && f.rezzed().length <= before; i++) f.advance(FRAME)
-    const prop = f.rezzed().at(-1)
-    expect(prop).toBeDefined()
-    const obj = prop!.allScripts()[0]!
-    expect(obj.chat.map((c) => c.text)).toEqual([])
-    obj.running = false
-    return obj
-  }
-
   // FIXED (an earlier fix was partial): `removed` is one flag per prop id and rez_prop cleared
-  // it for every new rez, so a first copy whose script started late, after its pose was
+  // it for every new rez, so a first copy that turned up late, after its pose was
   // left and chosen again, was taken as the current prop and stayed next to the second
   // copy. [LS]plugins now keeps the current copy per prop id: of two copies of one id
   // that say REZ, the older one (by rez time) is told REM_INDEX (chat protocol unchanged).
-  it('a prop whose script starts late after its pose was left and chosen again is removed', async () => {
+  it('a prop that turns up late after its pose was left and chosen again: one copy stays', async () => {
     const f = await buildFurniture({
       sources: LS2_SCRIPTS,
       scripts: ['[LS]sit', '[LS]plugins'],
@@ -149,15 +121,84 @@ describe('[LS]plugins props rezzing late', () => {
     f.start()
     const alice = f.avatar('Alice')
     f.sit(alice)
-    const first = rezUnstarted(f, 'Sit2', 0)
+    const hold = rezLate(f, 'Sit2')
+    f.click(alice, 'Sit1') // REM_INDEX|0 said while the first copy is not there yet
+    f.click(alice, 'Sit2') // second copy rezzed (removed[0] cleared)
+    f.settle(3_000)
+    expect(propNames(f)).toEqual(['ball']) // the first one has not turned up yet
+    const first = lateProp(f, hold)
+    expect(propNames(f)).toEqual(['ball', 'ball'])
+    f.settle(5_000)
+    expect(first.chat.map((c) => c.text)).toContain('REZ|0')
+    expect(propNames(f)).toEqual(['ball'])
+  })
+
+  // The same with a copy that was rezzed in time but whose script starts late (a busy region):
+  // that copy is the older one by rez time, and it is the one removed.
+  it('a prop whose script starts late after its pose was left and chosen again: the older copy is removed', async () => {
+    const f = await buildFurniture({
+      sources: LS2_SCRIPTS,
+      scripts: ['[LS]sit', '[LS]plugins'],
+      notecards: { LSpos: `${POSES}\nPROP Sit2|ball|G1|<0,0,1>|<0,0,0>` },
+      animations: ['anim1', 'anim2'],
+      objects: { ball: ['[LS]object'] },
+    })
+    f.start()
+    const alice = f.avatar('Alice')
+    f.sit(alice)
+    // the prop is rezzed on time, but its script starts late (only its scripts are held)
+    const hold = f.holdRezzes('ball', 1, { scriptsOnly: true })
+    const sit = f.script('[LS]sit')
+    sit.fire('link_message', { sender_num: sit.host.linkNumber, num: 90000, str: 'Sit2', id: '' })
+    for (let i = 0; i < 200 && f.rezzed().length === 0; i++) f.advance(FRAME)
+    const first = f.rezzed()[0]!.allScripts()[0]!
+    f.settle(3_000)
+    expect(first.chat.map((c) => c.text)).toEqual([])
     f.click(alice, 'Sit1') // REM_INDEX|0 said while the first copy does not listen yet
     f.click(alice, 'Sit2') // second copy rezzed (removed[0] cleared)
     f.settle(3_000)
     expect(propNames(f)).toEqual(['ball', 'ball']) // the first one still waits to start
-    first.running = true
+    expect(hold.held).toBe(1)
+    hold.release()
     f.settle(5_000)
     expect(first.chat.map((c) => c.text)).toContain('REZ|0')
+    expect(first.host.linkset!.dead).toBe(true)
     expect(propNames(f)).toEqual(['ball'])
+  })
+
+  // The same with [LS]plugins in a child prim: the props' OBJECT_REZZER_KEY is that prim (as in
+  // Second Life), and [LS]plugins still knows both copies as its own.
+  it('[LS]plugins in a child prim: of two copies of a prop, the older one by rez time is removed', async () => {
+    const f = await buildFurniture({
+      sources: LS2_SCRIPTS,
+      scripts: ['[LS]root'],
+      childScripts: { 2: ['[LS]sit', '[LS]plugins'] },
+      contentsLink: 2,
+      objectsLink: 2,
+      prims: 2,
+      notecards: { LSpos: `${POSES}\nPROP Sit2|ball|G1|<0,0,1>|<0,0,0>` },
+      animations: ['anim1', 'anim2'],
+      objects: { ball: ['[LS]object'] },
+    })
+    f.start()
+    const alice = f.avatar('Alice')
+    f.sit(alice)
+    const hold = f.holdRezzes('ball', 1, { scriptsOnly: true })
+    f.click(alice, 'Sit2') // rezzed on time, its script starts late
+    const first = f.rezzed()[0]!
+    expect(first.rez?.rezzerKey).toBe(f.prims[1]!.key)
+    f.click(alice, 'Sit1')
+    f.touch(alice)
+    f.click(alice, 'Sit2') // a second copy, whose script starts at once
+    f.settle(3_000)
+    expect(propNames(f)).toEqual(['ball', 'ball'])
+    hold.release()
+    f.settle(5_000)
+    expect(first.dead).toBe(true)
+    expect(propNames(f)).toEqual(['ball'])
+    f.stand(alice)
+    f.settle(3_000)
+    expect(propNames(f)).toEqual([])
   })
 
   it('REM_ALL when the last sitter stands marks every prop removed: a late REZ after that is removed', async () => {
@@ -171,11 +212,12 @@ describe('[LS]plugins props rezzing late', () => {
     f.start()
     const alice = f.avatar('Alice')
     f.sit(alice)
-    const obj = rezUnstarted(f, 'Sit2', 0)
+    const hold = rezLate(f, 'Sit2')
     f.stand(alice)
     f.settle(3_000)
-    obj.running = true
+    const obj = lateProp(f, hold)
     f.settle(5_000)
+    expect(obj.chat.map((c) => c.text)).toContain('REZ|0')
     expect(f.rezzed()).toHaveLength(0)
   })
 })
@@ -184,30 +226,18 @@ describe('[LS]plugins props rezzing late', () => {
 describe('[LS]plugins: one copy of a prop id', () => {
   const CARD = `${POSES}\nPROP Sit2|ball|G1|<0,0,1>|<0,0,0>\nPROP Sit2|cube|G2|<1,0,1>|<0,0,0>`
 
-  /** Choose a pose and return the newest prop's script, stopped before it said REZ. */
-  function rezUnstarted(f: Furniture, pose: string, before: number) {
-    const sit = f.script('[LS]sit')
-    sit.fire('link_message', { sender_num: sit.host.linkNumber, num: 90000, str: pose, id: '' })
-    for (let i = 0; i < 200 && f.rezzed().length <= before; i++) f.advance(FRAME)
-    const prop = f.rezzed().at(-1)!
-    const obj = prop.allScripts()[0]!
-    expect(obj.chat.map((c) => c.text)).toEqual([])
-    obj.running = false
-    return obj
-  }
-
-  it('the older copy starting first after the prop was rezzed again: the newer one stays', async () => {
+  it('the older copy turning up first after the prop was rezzed again: the newer one stays', async () => {
     const f = await propChair(`${POSES}\nPROP Sit2|ball|G1|<0,0,1>|<0,0,0>`)
     const alice = f.avatar('Alice')
     f.sit(alice)
-    const first = rezUnstarted(f, 'Sit2', 0)
+    const firstHold = rezLate(f, 'Sit2')
     f.click(alice, 'Sit1')
     f.settle(FRAME * 3)
-    const second = rezUnstarted(f, 'Sit2', 1)
+    const secondHold = rezLate(f, 'Sit2')
     f.settle(1_000)
-    first.running = true // the older copy says REZ first: taken as the current one for now
+    const first = lateProp(f, firstHold) // the older copy says REZ first: taken as the current one for now
     f.settle(2_000)
-    second.running = true // the newer copy says REZ: the older one is removed
+    const second = lateProp(f, secondHold) // the newer copy says REZ: the older one is removed
     f.settle(3_000)
     expect(first.host.linkset!.dead).toBe(true)
     expect(second.host.linkset!.dead).toBe(false)

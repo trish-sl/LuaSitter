@@ -25,10 +25,9 @@ function luauFiles(dir: string): string[] {
   return out
 }
 
-/** Memory right after loading (private in rezless: `slua.usedMemory()`). */
+/** Memory right after loading, as llGetUsedMemory reads it (rezless `script.usedMemory`). */
 function loadedMemory(source: string, filename: string): number {
-  const s = Script.fromSlua(source, { filename }) as unknown as { slua: { usedMemory(): number } }
-  return s.slua.usedMemory()
+  return Script.fromSlua(source, { filename }).usedMemory
 }
 
 type Baseline = { code: Record<string, number>; work?: Record<string, number> }

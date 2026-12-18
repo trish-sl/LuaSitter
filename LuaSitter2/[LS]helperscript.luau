@@ -93,6 +93,25 @@ local function L(t: {any}, i: number): string
     return tostring(v)
 end
 
+-- LSL's (string)float as Second Life (Mono) writes it: the float rounded half up to 7
+-- significant digits, then half up to d decimals (5 inside a (string)vector or rotation);
+-- from 1e6 on, the digits after the 7th are zeros. string.format("%.5f") rounds the exact
+-- binary value instead and keeps every digit (128.123459 -> "128.12346", Mono "128.12350").
+-- A negative value that rounds to zero loses its sign, except -0.0 itself.
+local function monoStr(f: number, d: number): string -- d: 5 or 6
+    if math.abs(f) < 10 ^ (6 - d) then
+        -- digits past the d-th decimal, or -0.0 (ll.DumpList2String writes it "0.000000",
+        -- LSL "-0.000000"): round the 7 significant digits here
+        local a, b, e = string.match(string.format("%.16e", math.abs(f)), "(%d)%.(.......).*e(.*)") -- 8 digits, exponent
+        local q = 10 ^ (6 - d - (tonumber(e) :: number))
+        local n = (((tonumber(a .. b) :: number) + 5) // 10 + q / 2) // q / 10 ^ d -- 7 digits, then d decimals
+        return string.format(if d == 5 then "%.5f" else "%.6f", if f == 0 then f elseif f < 0 then 0 - n else n) -- (0 - 0 is 0, not -0)
+    end
+    -- larger values, NaN and Infinity: ll.DumpList2String writes them as LSL's (string)float
+    -- does (6 decimals; for d = 5, the 6th is a 0 and is cut)
+    return (string.gsub(ll.DumpList2String({ f }, ""), if d == 5 then "0$" else "$", ""))
+end
+
 local timerFn: any = nil
 local function setTimer(seconds: number, fn: (number, number) -> ())
     if timerFn then
@@ -178,8 +197,9 @@ local function timer_tick()
         my_pos = pos
         my_rot = r
         -- (LSL (string)vector | (string)rotation format, as the LSL helper sent them)
-        ll.RegionSay(comm_channel, "MOVED|" .. sitter_number .. "|"
-            .. string.format("<%.5f, %.5f, %.5f>|<%.5f, %.5f, %.5f, %.5f>", pos.x, pos.y, pos.z, r.x, r.y, r.z, r.s))
+        ll.RegionSay(comm_channel, "MOVED|" .. sitter_number .. "|<" .. monoStr(pos.x, 5) .. ", " .. monoStr(pos.y, 5) .. ", "
+            .. monoStr(pos.z, 5) .. ">|<" .. monoStr(r.x, 5) .. ", " .. monoStr(r.y, 5) .. ", " .. monoStr(r.z, 5) .. ", "
+            .. monoStr(r.s, 5) .. ">")
     elseif ll.GetTime() - rez_time > 86400 then -- auto-remove helper after 1 day
         ll.Die()
     end

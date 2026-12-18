@@ -6,7 +6,7 @@ import type { Script } from '@rezless/vitest'
 import fs from 'node:fs'
 import os from 'node:os'
 import path from 'node:path'
-import { buildFurniture, LS2_SCRIPTS, OWNER } from '../../helpers/furniture.js'
+import { buildFurniture, takeAndRezObject, LS2_SCRIPTS, OWNER } from '../../helpers/furniture.js'
 import type { Furniture } from '../../helpers/furniture.js'
 import { balls, propChair, propChannel, talker } from './_helpers.js'
 
@@ -269,7 +269,7 @@ describe('LuaSitter2 [LS]object rezzed props', () => {
     // the saved position is used from now on (and dumped)
     f.sendLinked('[LS]plugins', 90020, '0', '[LS]plugins')
     f.settle(2_000)
-    expect(f.linked().filter((m) => m.num === 90022).map((m) => m.str)).toEqual(['PROP Sit2|ball|G1|<0.50000, 0.00000, 1.00000>|<0.00000, 0.00000, 0.00000>|'])
+    expect(f.linked().filter((m) => m.num === 90022).map((m) => m.str)).toEqual(['PROP Sit2|ball|G1|<0.500000, 0.000000, 1.000000>|<0.000000, 0.000000, 0.000000>|'])
   })
 
   it('avatars sitting on a removed prop are unseated first, and it derezzes 1 s later', async () => {
@@ -458,13 +458,18 @@ describe('LuaSitter2 [LS]object messages not meant for it', () => {
     const alice = f.avatar('Alice')
     f.sit(alice)
     f.click(alice, 'Sit2')
-    const prop = f.rezzed()[0]!
-    const obj = propScript(f)
-    obj.mock('llGetStartParameter', () => 0)
-    obj.fire('on_rez', { start_param: 0 })
-    f.settle()
-    expect(propSaid(obj).filter((t) => t.startsWith('REZ|'))).toHaveLength(1)
+    const out = f.rezzed()[0]!
+    expect(propSaid(propScript(f)).filter((t) => t.startsWith('REZ|'))).toHaveLength(1)
+    // the owner takes the prop into inventory and rezzes it from there: on_rez with start parameter 0
+    const prop = takeAndRezObject(f.world, out, OWNER, out.prims[0]!.regionPosition())
+    const rezzedAt = prop.clock.now
+    prop.advanceTime(1_000)
+    const obj = prop.allScripts()[0]!
+    expect(obj.callsOf('llGetStartParameter').at(-1)?.returned).toBe(0)
+    expect(obj.chat.filter((c) => c.time >= rezzedAt && c.text.startsWith('REZ|'))).toEqual([])
     expect(obj.listens.filter((l) => l.active)).toHaveLength(0)
+    // the furniture's REM_ALL no longer reaches it, and nothing watches for the furniture
+    f.stand(alice)
     f.linkset.remove()
     prop.advanceTime(25_000)
     expect(prop.dead).toBeFalsy()

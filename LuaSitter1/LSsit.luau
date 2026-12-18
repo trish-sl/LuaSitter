@@ -107,8 +107,28 @@ local function lslVec(s: string): vector
 end
 
 -- LSL (string)vector format
+-- LSL's (string)float as Second Life (Mono) writes it: the float rounded half up to 7
+-- significant digits, then half up to d decimals (5 inside a (string)vector or rotation);
+-- from 1e6 on, the digits after the 7th are zeros. string.format("%.5f") rounds the exact
+-- binary value instead and keeps every digit (128.123459 -> "128.12346", Mono "128.12350").
+-- A negative value that rounds to zero loses its sign, except -0.0 itself.
+local function monoStr(f: number, d: number): string -- d: 5 or 6
+    if math.abs(f) < 10 ^ (6 - d) then
+        -- digits past the d-th decimal, or -0.0 (ll.DumpList2String writes it "0.000000",
+        -- LSL "-0.000000"): round the 7 significant digits here
+        local a, b, e = string.match(string.format("%.16e", math.abs(f)), "(%d)%.(.......).*e(.*)") -- 8 digits, exponent
+        local q = 10 ^ (6 - d - (tonumber(e) :: number))
+        local n = (((tonumber(a .. b) :: number) + 5) // 10 + q / 2) // q / 10 ^ d -- 7 digits, then d decimals
+        return string.format(if d == 5 then "%.5f" else "%.6f", if f == 0 then f elseif f < 0 then 0 - n else n) -- (0 - 0 is 0, not -0)
+    end
+    -- larger values, NaN and Infinity: ll.DumpList2String writes them as LSL's (string)float
+    -- does (6 decimals; for d = 5, the 6th is a 0 and is cut)
+    return (string.gsub(ll.DumpList2String({ f }, ""), if d == 5 then "0$" else "$", ""))
+end
+
+-- LSL (string)vector format (5 decimals)
 local function fmtV(v: vector): string
-    return string.format("<%.5f, %.5f, %.5f>", v.x, v.y, v.z)
+    return "<" .. monoStr(v.x, 5) .. ", " .. monoStr(v.y, 5) .. ", " .. monoStr(v.z, 5) .. ">"
 end
 
 -- constant separator lists for ll.ParseString2List (not built again on every call)
@@ -684,7 +704,8 @@ end)
 
 LLEvents:on("touch_end", function(events: { DetectedEvent })
     if script_channel == 0 and menu_type ~= 3 then
-        ll.MessageLinked(LINK_SET, 90005, string.format("%.6f", ll.GetTime() - touch_start_time), tostring(events[1]:getKey()))
+        -- (string)llGetTime() as upstream: a 32-bit float in LSL's float format
+        ll.MessageLinked(LINK_SET, 90005, monoStr(vector(ll.GetTime() - touch_start_time, 0, 0).x, 6), tostring(events[1]:getKey()))
     end
 end)
 
@@ -885,7 +906,8 @@ local function readout()
             -- as AVsitter1, whose DUMP says the vectors of its position lists
             -- (llList2String: 6 decimals), not (string)vector's 5 decimals
             local p, r = e.pos :: vector, e.rot or ZERO_VECTOR
-            table.insert(lines, string.format("{%s}<%.6f, %.6f, %.6f><%.6f, %.6f, %.6f>", name, p.x, p.y, p.z, r.x, r.y, r.z))
+            table.insert(lines, "{" .. name .. "}<" .. monoStr(p.x, 6) .. ", " .. monoStr(p.y, 6) .. ", " .. monoStr(p.z, 6)
+                .. "><" .. monoStr(r.x, 6) .. ", " .. monoStr(r.y, 6) .. ", " .. monoStr(r.z, 6) .. ">")
         end
     end
     table.insert(lines, script_channel + 1)
@@ -894,7 +916,21 @@ local function readout()
     end
 end
 
+-- the 90180 this copy sent after reading the notecard (sitters N >= 1), sent again when a
+-- sit-target prim announces itself
+local starget_text: string? = nil
+
 LLEvents:on("link_message", function(sender: number, num_: number, msg: string, id: string)
+    -- FIX: when all scripts start at once (Reset Scripts, scripts dropped in), the 90180
+    -- below is sent before the LSsittarget-add / Sittarget-Add scripts in the other prims
+    -- listen, and was lost: their prims kept the placeholder sit target until the notecard
+    -- was read again. A prim announcing itself (90190 "starget", id "") gets it again.
+    if num_ == 90190 then
+        if msg == "starget" and id == "" and starget_text then
+            ll.MessageLinked(LINK_SET, 90180, tostring(script_channel), starget_text)
+        end
+        return
+    end
     local me = S(script_channel)
     if num_ == 90030 then
         local a = int(msg)
@@ -1139,7 +1175,9 @@ local function onDone(_total: number)
         end
         ll.SitTarget(CURRENT_POSITION - vector(0, 0, 0.35), ll.Euler2Rot(CURRENT_ROTATION * DEG_TO_RAD))
     else
-        ll.MessageLinked(LINK_SET, 90180, tostring(script_channel), fmtV(CURRENT_POSITION) .. "|" .. fmtV(CURRENT_ROTATION))
+        local t = fmtV(CURRENT_POSITION) .. "|" .. fmtV(CURRENT_ROTATION)
+        starget_text = t
+        ll.MessageLinked(LINK_SET, 90180, tostring(script_channel), t)
     end
     max_customs = math.clamp((ll.GetFreeMemory() - 2000) // 200, 10, 1000)
     local function ready()

@@ -50,16 +50,9 @@ async function build(card: string, opts: { scripts?: string[]; prims?: number; a
     prims: opts.prims ?? 1,
     notecards: { LSpos: card },
     animations: opts.animations ?? ['anim1', 'anim2', 'anim3'],
+    ...(opts.memoryLimit !== undefined ? { memoryLimit: opts.memoryLimit } : {}),
   })
   opts.descs?.forEach((d, i) => { f.prims[i]!.description = d })
-  if (opts.memoryLimit) {
-    // SLua's 128 KiB limit, as robustness.test.ts sets it (rezless only measures by default)
-    for (const s of Object.values(f.scripts)) {
-      const e = (s as any).slua
-      e.memoryLimit = 131072
-      e.x.rz_set_memory_limit(e.s, 131072)
-    }
-  }
   f.start()
   return f
 }
@@ -114,30 +107,8 @@ async function twoSitters(card: string, extra: string[] = [], animations = ['ani
     notecards: { LSpos: card },
     animations,
   })
-  distinctRandom(f)
   f.start()
   return f
-}
-
-/**
- * rezless seeds every script's llFrand with the same seed (1), so "[LS]sit" and
- * "[LS]sit 1" draw the same "random" dialog channels. In Second Life each script gets
- * its own random numbers: give each script its own sequence, so that the channels
- * differ as they do in-world.
- */
-function distinctRandom(f: Furniture) {
-  let seed = 7
-  for (const s of Object.values(f.scripts)) {
-    let state = (seed += 7919) >>> 0
-    const next = () => {
-      state = (state + 0x6d2b79f5) >>> 0
-      let t = state
-      t = Math.imul(t ^ (t >>> 15), t | 1)
-      t ^= t + Math.imul(t ^ (t >>> 7), t | 61)
-      return ((t ^ (t >>> 14)) >>> 0) / 4294967296
-    }
-    s.mock('llFrand', (_ctx: unknown, args: unknown[]) => Number(args[0]) * next())
-  }
 }
 
 // [LS]sit: stale and foreign answers

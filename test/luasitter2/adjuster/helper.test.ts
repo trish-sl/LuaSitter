@@ -92,6 +92,18 @@ describe('LuaSitter2 [LS]helperscript', () => {
     expect(moved().at(-1)).toMatch(/^MOVED\|0\|<128\.50000, 128\.00000, 25\.50000>\|/)
   })
 
+  it('MOVED writes the position as LSL\'s (string)vector: 7 significant digits (regression: string.format("%.5f"))', async () => {
+    const f = await workshop()
+    helperMode(f)
+    const s = helperScript(f)
+    f.settle(2_000)
+    const prim = helpers(f)[0]!.prims[0]!
+    prim.params.position = { x: 128.123459, y: 127.654321, z: 25.5 }
+    f.settle(500)
+    // the [AV]helperscript says "(string)my_pos": "%.5f" wrote <128.12346, 127.65432, 25.50000>
+    expect(helperSaid(s).filter((t) => t.startsWith('MOVED|')).at(-1)).toMatch(/^MOVED\|0\|<128\.12350, 127\.65430, 25\.50000>\|<0\.00000, 0\.00000, 0\.00000, 1\.00000>$/)
+  })
+
   it('"/5 <avatar key>" from the sitter moves the helper to that avatar, when near', async () => {
     const f = await workshop()
     helperMode(f)

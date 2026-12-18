@@ -1,6 +1,6 @@
 # LuaSitter test suite
 
-Automated tests for LuaSitter1 and LuaSitter2. They run the real `.luau` scripts offline in [rezless](https://github.com/i-doll/rezless) (version 0.14.1), a Second Life script simulator that runs SLua in SLua's own VM, with [Vitest](https://vitest.dev).
+Automated tests for LuaSitter1 and LuaSitter2. They run the real `.luau` scripts offline in [rezless](https://github.com/i-doll/rezless) (version 0.16.0), a Second Life script simulator that runs SLua in SLua's own VM, with [Vitest](https://vitest.dev).
 
 **These tests do not replace testing in-world.** rezless simulates Second Life closely, but not exactly (see [Differences from Second Life](#differences-from-second-life)). Every change still needs to be tested in-world by a human before a pull request; see [CONTRIBUTING.md](../CONTRIBUTING.md).
 
@@ -29,6 +29,7 @@ The tests are grouped by subject: one file (or a folder of files) per script or 
 test/
   run-tests.mjs, vitest.config.ts, perf-baseline.json
   helpers/furniture.ts       builds furniture in rezless (see How the tests work)
+  helpers/float-format.ts    runs LSL and SLua float formatting on a sweep of values (float-format tests)
   all-scripts/               every script: startup, no ll.Sleep, code size, work
   luasitter2/
     sit/                     [LS]sit: notecards, seating, resets, swap, poses, pose menu, dialogs, adjust, DUMP, link messages
@@ -67,7 +68,7 @@ Tests marked `it.fails` describe a known bug or a difference from AVsitter: they
 | - | - |
 | `luasitter2/sit/notecards.test.ts` | Pose notecards: `AVpos` and `LSpos` (`LSpos` wins), the `NAK` fallback to the dataserver reader, per-sitter `LSpos sitter N` cards (copies named `LSpos 1` / `AVpos 1` not read), reloading when a notecard is edited, added or deleted, notecards too big for the memory (250 to 1600 poses: load fully or stop with the message), vectors read as LSL reads them. |
 | `luasitter2/sit/seating.test.ts` | Sitting and standing: poses played on sit, SYNC, seats chosen by gender (POSE M / F, SET -1), sit targets, SET 0 prim descriptions, 90298 labels, WARN, the sit scripts in a child prim, several avatars sitting or standing at once (same frame, frames apart), seats given out before their 90070, permission answers, a sit script copy added at run time. |
-| `luasitter2/sit/resets.test.ts` | Avatars kept in their seats when sit scripts reset (one or all, after a notecard save; after a stand and re-sit, a swap, SET 0), and the seat records in linkset data. |
+| `luasitter2/sit/resets.test.ts` | Avatars kept in their seats when sit scripts reset (one or all, after a notecard save; after a stand and re-sit, a swap, SET 0), and the seat records in linkset data (stale records cleaned, a creator's own keys, protected or not, left alone). |
 | `luasitter2/sit/swap.test.ts` | [SWAP] and 90030 / 90032: seats exchanged, old animations stopped (also within the delayed stop of a pose change or a sequence step), the same animation in both seats, overlays across a swap, swaps racing stands and the 90070. |
 | `luasitter2/sit/poses.test.ts` | Animation sequences in a POSE line, Softer / Harder speed variants, `LShipfix` / `AVhipfix`, overlays (90001 / 90002), 90075 / 90076, DFLT, KFM 1 and 2, poses with an empty name. |
 | `luasitter2/sit/menu.test.ts` | The pose menu: TOMENU / MENU submenus and [BACK], hidden menus, long pose menus, BUTTON lines (number, string, `<S>`, `<C>`, `+`, default 90200, duplicate names), TEXT, MTYPE 0-3, AMENU 0-2, SWAP 0-2, ETYPE 0-2, BRAND, ADJUST buttons, [TEXTURE] (90203), 90005 with a submenu name, 90033, the `[FACES]` button, Unicode pose names. |
@@ -102,9 +103,9 @@ Tests marked `it.fails` describe a known bug or a difference from AVsitter: they
 
 | File | What it checks |
 | - | - |
-| `luasitter2/plugins/props.test.ts` | `[LS]plugins` props: rezzed with `[LS]object` inside, replaced and removed with the pose or when the sitter stands, BUTTON props, missing objects, COPY / TRANSFER checks, WARN, PROP3 and `remprop_`, 90220, DUMP, swaps, groups, props with `[LS]menu`, PROP vectors with text. |
-| `luasitter2/plugins/props-rezzing.test.ts` | Props rezzing late (after a pose change or a stand) or twice, prop channels across resets and from other owners, sitter numbers out of range, late 90045 after a swap. |
-| `luasitter2/plugins/object.test.ts` | `[LS]object`: attaching PROP1 / PROP2 (experience or permission), detaching, derezzing, the "rezzer gone" watchdog, the NAG hint, [SAVE] (PROPSEARCH / SAVEPROP), REM_* only from its rezzer, messages not meant for it, props rezzed outside LuaSitter. |
+| `luasitter2/plugins/props.test.ts` | `[LS]plugins` props: rezzed with `[LS]object` inside, replaced and removed with the pose or when the sitter stands, BUTTON props, missing objects, COPY / TRANSFER checks (also on the prop item's own next-owner permissions), WARN, PROP3 and `remprop_`, 90220, DUMP, swaps, groups, props with `[LS]menu`, PROP vectors with text, `[LS]plugins` in a child prim (the props' rezzer is that prim). |
+| `luasitter2/plugins/props-rezzing.test.ts` | Props turning up late (after a pose change or a stand) or twice, props rezzed on time whose scripts start late (the older copy by rez time removed, also from a child prim), prop channels across resets and from other owners, sitter numbers out of range, late 90045 after a swap. |
+| `luasitter2/plugins/object.test.ts` | `[LS]object`: attaching PROP1 / PROP2 (experience or permission), detaching, derezzing, the "rezzer gone" watchdog, the NAG hint, [SAVE] (PROPSEARCH / SAVEPROP), REM_* only from its rezzer, messages not meant for it, a prop the owner takes and rezzes by hand, props rezzed outside LuaSitter. |
 | `luasitter2/plugins/sequences.test.ts` | Sequences: `[LS]sequence_settings` or `[AV]sequence_settings`, PLAY and its 0.5 s pause, WAIT, SAY, WHISPER, SOUND, LOOP, the control menu (◀◀ / ▮▮ / ▶ / [BACK]), DEBUG, standing and swaps while a sequence runs. |
 | `luasitter2/plugins/favourites.test.ts` | Favourites: add, remove, play, duplicates, missing, paging, [BACK], per seat. |
 | `luasitter2/plugins/plugins.test.ts` | `[LS]plugins` as a whole: the `NAK` fallback, ◆ lines, reloading, an `[AV]sitA` mixed setup, menu mode, 100 props, several sequences, favourites limits. |
@@ -151,11 +152,12 @@ The RLV tests check the relay commands the furniture says and answer them as a r
 | File | What it checks |
 | - | - |
 | `luasitter2/compat/diff-avsitter2.test.ts` | Differential: the original AVsitter2 LSL scripts and LuaSitter2 run side by side on the same notecards and actions; animations, positions, sit targets, dialogs, link messages, chat, DUMP and props must match (every special command, menus, BUTTON variants, plugin link messages, props, sequences, faces, camera, select, security). Differences as `it.fails`. |
+| `luasitter2/compat/float-format.test.ts` | Floats as text: the original LSL (`(string)` float / vector / rotation casts, `llList2String` of a vector, the `FormatFloat` of `[AV]adjuster`, `AVpos-shifter` and `MLP-converter`) and every LuaSitter2 copy of the Mono formatting (`monoStr`, `monoFloatStr`) on a sweep of about 700 values: x.x5 roundings, negatives, `-0.0`, 1e-7, 1e6, 1e7, 123456.75 and values only a 32-bit float rounds. The text must be the same. |
 | `luasitter2/compat/compat-lsl-plugins.test.ts` | The LSL plugin examples of the AVsitter2 docs and real AVsitter2 plugins (`[AV]Xcite!`, LockGuard, LockMeister, faces, camera, sequence, favs, root-control, root-RLV, `[AV]object` in props) next to LuaSitter2, compared with AVsitter2. Differences as `it.fails`. |
 | `luasitter2/scenarios.test.ts` | End-to-end scenarios: a chain rack with its rings in a prop or linked, with LockMeister cuffs; a freshly rezzed couples bench with many plugins; RLV with a relay worn by an avatar with an RLV viewer; furniture migrated from AVsitter (`AVpos`, `[AV]` notecards, `AVhipfix`). |
 | `luasitter2/robustness.test.ts` | Limits and hostile input with SLua's 128 KiB memory limit switched on: big notecards, adjustments from many avatars, long sessions, hostile link message payloads on every handled number, malformed notecard lines and link messages, other owners' objects on every channel. |
 | `luasitter2/timing.test.ts` | Timing: user actions 0 to 23 frames apart (sit, stand, pose, swap, touch, DUMP), every timer checked against its context changing. |
-| `luasitter2/lifecycle.test.ts` | The furniture's life: take and rez, shift-copy, given or sold (in place), deeded to a group, linking and unlinking while seated, teleporting away, props across a reset. |
+| `luasitter2/lifecycle.test.ts` | The furniture's life: take and rez (with its linkset data), shift-copy, given or sold (in place), deeded to a group, linking and unlinking while seated, teleporting away, props across a reset. |
 
 ### LuaSitter1
 
@@ -174,10 +176,25 @@ The RLV tests check the relay commands the furniture says and answer them as a r
 | `luasitter1/root.test.ts` | `LSroot` in the root prim and `LSroot-security` ([SECURITY], GROUP ONLY, refused avatars unseated once, refused touches). |
 | `luasitter1/lifecycle.test.ts` | Furniture life: take and rez, given or sold to a new owner, `LSplus` and `LSadjuster` after a sale in place. |
 | `luasitter1/compat/diff-avsitter1.test.ts` | Differential: the original AVsitter1 LSL scripts and LuaSitter1 side by side (MTYPE, LOOP, ETYPE, SYNC, swap, BUTTON, select, plus, root, root-security, helper DUMP, the AVsitter1 docs examples). Differences as `it.fails`. |
+| `luasitter1/compat/float-format.test.ts` | Floats as text: AVsitter1's `(string)` vector / rotation casts, `llList2String` of a vector and `(string)llGetTime()` against the formatting of `LSadjuster`, `LSplus`, `LSsit` and `LSroot`, on the same sweep of values as LuaSitter2's. |
 
 ## How the tests work
 
-`helpers/furniture.ts` builds a piece of furniture: a linkset with the scripts, notecards and animations a test asks for, in a rezless World with avatars standing 2 m away. It starts all scripts together, as Second Life does for a rezzed object, and gives the tests short helpers (`sit`, `stand`, `touch`, `click` a dialog button, `say` on a channel, `playing` animations, `broadcast` a link message, `setNotecard` to edit inventory, `rezzed` props). Props are real objects rezzed from the furniture's inventory, with their scripts running, and the sit scripts can be put in a child prim (`childScripts`, `contentsLink`). Options set the creator of the scripts and prims (`scriptCreator`, `primCreator`) and the experience of the props' scripts (`objectExperience`). Each script gets its own random seed (rezless seeds every script with 1 by default, so copies of a script would pick the same "random" channels) and runs out of memory at SLua's 128 KiB limit, as in Second Life (`memoryLimit`).
+`helpers/furniture.ts` builds a piece of furniture: a linkset with the scripts, notecards and animations a test asks for, in a rezless World with avatars standing 2 m away. It starts all scripts together, as Second Life does for a rezzed object, and gives the tests short helpers (`sit`, `stand`, `touch`, `click` a dialog button, `say` on a channel, `playing` animations, `broadcast` a link message, `setNotecard` to edit inventory, `rezzed` props). Props are real objects rezzed from the furniture's inventory, with their scripts running, and the sit scripts can be put in a child prim (`childScripts`, `contentsLink`, and `objectsLink` for the props). Options set the creator of the scripts and prims (`scriptCreator`, `primCreator`), the experience of the props' scripts (`objectExperience`) and the linkset data the furniture holds before any script runs (`linksetData`, protected keys as `{ value, password }`).
+
+Props are full permission (copy, modify and transfer for the next owner too), as a creator's own props are (`giveFullPermissions`; rezless gives an object item the next-owner mask of its root prim, by default move and transfer only). A test of a no-copy or no-transfer prop sets the item's `permMask` itself.
+
+As in Second Life:
+
+- **Random numbers.** Each script draws its own random numbers (`llFrand`, `math.random`): rezless seeds it from its prim's key and its name, so copies of a script (`[LS]sit 1`), copies of the furniture (shift-copy, take and rez) and a reset script draw different "random" channels. Tests must not depend on a particular random value.
+- **Memory.** Every script in the furniture's world (the furniture, its props and helpers, relays and other test objects) crashes with "not enough memory" when it outgrows SLua's 128 KiB, as in Second Life (rezless's world `memoryLimit`). `buildFurniture({ memoryLimit: false })` turns it off. rezless's count is an estimate: real scripts can use more memory in-world.
+
+Helpers for situations that are hard to set up otherwise:
+
+- **Logging off.** `f.logOff(av)` logs an avatar off (rezless `world.logOffAvatar`): it leaves its seat, its worn objects (an RLV relay) go to its inventory, and scripts read it as no avatar (`llKey2Name` answers `""`). `f.logOn(av)` logs it on again: it does not sit again, and 2 s later its worn objects are worn again (`on_rez`, then `attach`). Use them for captives who relog; for an avatar who stays online elsewhere, teleport it (`world.teleportAvatar`).
+- **Objects that turn up late.** `f.holdRezzes(item?, count?)` holds the furniture's next rezzes (rezless `linkset.holdRezzes`): the rez call returns, but the object, its scripts' start and `object_rez` wait. `f.turnUp(hold)` releases it and returns the object once it is there. `rezLate` / `lateProp` in `luasitter2/plugins/_helpers.ts` do this for a pose's prop. With `f.holdRezzes(item, count, { scriptsOnly: true })` the object is there on time (with its rez time) and only its scripts start late, at `hold.release()`.
+- **Taking and rezzing.** `takeAndRezObject(world, linkset, newOwner?, position?)` takes an object into its owner's inventory and rezzes it again from there, as the owner or as a new owner (a gift or a copy sale), through the avatars' viewers (rezless `world.attemptAvatarTake` / `attemptAvatarRez`): the take stands the sitters up, the copy has new keys, its linkset data and its scripts' state, and its scripts get `on_rez` (and `changed(CHANGED_OWNER)` for a new owner).
+- **Edited copies of a script.** To test a setting at the top of a script, load a copy with that line changed (same line count) and pass rezless's `coverageAs` with the real file's path, so that its coverage counts toward the real script (see `luasitter2/chains/lockguard.test.ts`).
 
 Scripts whose presence is all that matters (for example 14 extra `[LS]sit N` copies when only `[LS]select` is under test) are loaded as empty placeholders.
 
@@ -185,12 +202,18 @@ Scripts whose presence is all that matters (for example 14 extra `[LS]sit N` cop
 
 rezless simulates Second Life closely, including what LuaSitter relies on most: seated avatars are links of the object after its prims, the permissions of sitters and wearers are granted without a dialog, editing an object's contents sends `changed` (`CHANGED_INVENTORY`), and an avatar can chat on any channel. Where it differs, the tests work around it, each with a comment:
 
-- **Sit position.** rezless seats an avatar exactly at the sit target. Second Life adds the avatar's own sit offset, which LuaSitter's sit targets make up for, so positions read from a seated avatar differ (see the `[SAVE]` test in `luasitter1/adjuster/adjuster.test.ts`).
 - **Sitting when the sit target is taken.** `sit` picks the prim an avatar clicking "Sit" gets: the first free sit target, else a free prim without one (AVsitter1 relies on a second avatar sitting on an object whose sit target is taken).
 - **RLV relay.** The RLV tests check the commands the furniture says to the relay, and answer `@getstatus` the way a relay would (`relayAnswers` in `luasitter2/rlv/_helpers.ts`).
+- **-0.0 in lists.** rezless's `llDumpList2String` (and SLua's `ll.DumpList2String`) write -0.0 as `0.000000`, where `(string)`, `llList2String` and `llList2CSV` write `-0.000000`. Not checked in-world. `[LS]sit` writes the vectors of 90055 / 90056 / DUMP with `ll.DumpList2String`, so a position with a -0.0 component (`<-0.0, 0, 0>` in a notecard) reads `0.000000` in 90055 and DUMP, where `[AV]sitB` (`llList2String`) writes `-0.000000` in rezless (90056 matches: `[AV]sitA` uses `llDumpList2String`).
+- **Region frame rate and time dilation.** Scripts always run at 45 frames a second. rezless's `world.setRegionFps` and `setRegionTimeDilation` only change what `llGetRegionFPS` and `llGetRegionTimeDilation` report (LuaSitter reads neither), so lag (slower frames and timers) is not simulated; only objects that turn up late (`holdRezzes`) are.
 
 Things rezless does as Second Life does, which tests have to allow for:
 
+- **Link messages and handlers.** A link message (or a linkset data change) reaches only the scripts that have a handler for it when it is sent. An SLua script has its handlers once its top-level code has run, so when all scripts start together, a message sent from the start of one script does not reach an SLua script that starts after it in the same batch (LSL scripts, whose handlers are fixed, get it). `luasitter1/sittarget-add.test.ts` shows LuaSitter1's `LSsittarget-add` missing the `90180` the `LSsit` copies send at start this way.
+- **The rezzer of a prop.** `OBJECT_REZZER_KEY` reads the prim whose script rezzed the object, not the root: with `[LS]plugins` in a child prim, the props' rezzer is that prim.
+- **Code size and memory.** `script.usedMemory` reads what `llGetUsedMemory` would. `all-scripts/sizes.test.ts` takes the memory right after loading, minus an empty script's.
+
+- **LSL floats.** rezless's LSL VM works in 32-bit floats and writes `(string)float` as Second Life (Mono) does: rounded to 7 significant digits, then 6 decimals (5 in a vector or rotation), so 123456.75 is `123456.800000`. Checked in-world: AVsitter's `FormatFloat(10.55, 1)` is `10.6` and `(string)(10.55 * 10.0 - 105.5)` is `0.000002` in both. The `float-format` tests compare LuaSitter's formatting with it.
 - **Timing.** Each script runs one event or timer tick per simulator frame (1/45 s), and an event a handler raises (a link message, chat, `changed`) runs a frame later at the earliest. A script busy with a long chain of events, or with several dialogs, takes a while to catch up; tests let time pass (`settle`, `advance`) before checking. `broadcast` sends one link message that all scripts get in the same frame.
 - **Forced delays.** Functions with a forced delay in Second Life also delay in rezless, ending on a frame: `llDialog` 1 s, `llRezAtRoot` 0.1 s. Events that come meanwhile wait. `click` and `say` let the answer finish, including such a delay, then let 1 s pass. For example, choosing a pose from the LuaSitter1 menu calls `llDialog`, so the 0.5 s wait before stopping the old animation is already over when the dialog answer returns; the timing test plays the pose by link message instead.
 - **Permissions.** A request to an avatar sitting on the object, or wearing it, is granted at once. A request to anyone else (an avatar on a helper object, a prop attaching to a sitter of the furniture) waits for the test to answer it (`grantPermissions` / `denyPermissions`). To test a refused request from a sitter, a test sets `autoGrantPermissions = 'none'` on that script first.
@@ -199,11 +222,13 @@ Things rezless does as Second Life does, which tests have to allow for:
 - **Notecards.** `ll.GetNotecardLineSync` answers `NAK` until the notecard has been read once through the dataserver, so the scripts fall back to `llGetNotecardLine` on their first read (and say "Reading..." where they do).
 - **`print()`** is said to the owner, like `llOwnerSay`: it is in a script's `chat` too. Tests that read a read-out filter it by type.
 - **Notices.** Second Life's own notices on `DEBUG_CHANNEL` (for example "Could not find animation", or "Unable to find specified agent to request permissions." for a made-up avatar key) appear as in-world, with the flood limit of 8 per prim in 16 s.
+- **Sit position.** A seated avatar's position on a sit target is the target plus `<0, 0, 0.4>`, less `llRot2Up(rotation) * 0.05`: 0.35 m above an unturned target, as measured in-world. Positions read from a seated avatar (`OBJECT_POS`, the avatar's link, the helper's `[SAVE]` in `luasitter1/adjuster/adjuster.test.ts`) include it.
+- **Random channels.** Dialog and prop channels drawn with `llFrand` differ between scripts, objects and runs of a test that changes the furniture; compare them by role, not by number.
 - **Built-in animations.** rezless plays the default `sit` animation for a seated avatar, as Second Life does. The harness's `playing()` lists only the furniture's own animations, so built-in ones like `sit` are not in it.
 - **Inventory names.** Second Life drops non-ASCII characters from the names of items in a prim; Unicode pose names come from notecards.
 - **Giving items.** Giving an item to a prim that already has one with that name adds a numbered copy (`LSpos 1`). See the updater test.
 
-Not covered (see `--coverage`): the `USES_PROPS` lines of `[LS]LockGuard` (tested with a changed copy of the script, which coverage does not count), and defensive branches no setup reaches. How animations look, exact positions in-world, the camera the viewer shows, and RLV viewer behaviour can only be checked in-world.
+Not covered (see `--coverage`): defensive branches no setup reaches. How animations look, exact positions in-world, the camera the viewer shows, and RLV viewer behaviour can only be checked in-world.
 
 ## Size and work baseline
 

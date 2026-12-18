@@ -21,13 +21,11 @@ const TMP = path.join(os.tmpdir(), 'luasitter-compat-lsl-plugins')
 mkdirSync(TMP, { recursive: true })
 
 /**
- * An AVsitter2 LSL source as its build makes it: "string #version" is a marker the build
- * (build-aux.py) fills in, which rezless's parser refuses. The copy goes to the temp folder.
+ * An AVsitter2 LSL source from the archive, loaded as it is. ("string #version" is fine:
+ * Second Life's compiler, like rezless, ignores the "#".)
  */
 function lsl(rel: string): string {
-  const out = path.join(TMP, rel.replace(/[\\/]/g, '_'))
-  writeFileSync(out, readFileSync(AV2 + rel, 'utf8').replace(/string #version/g, 'string version'))
-  return out
+  return path.normalize(AV2 + rel)
 }
 /** An inline LSL script (a docs example) as a temp file. */
 function lslText(name: string, source: string): string {
@@ -475,10 +473,12 @@ describe('AVsitter2 LSL plugins with [LS]sit: the same as with [AV]sitA / [AV]si
       const base: Setup = { card, sitters: 2, ...props, use: ['[AV]prop'] }
       const t = await pair(base, base, [sit('Alice'), click('Alice', 'Happy'), click('Alice', 'Rez Guitar'), click('Alice', 'Rest'), grantProp('cup'), click('Alice', '[CLEAR]'), click('Alice', 'Rez Guitar'), sit('Bob'), click('Alice', '[SWAP]'), stand('Alice'), stand('Bob'), wait(2000)], notInternal)
       expect(diffs(t, ['err', 'dialog', 'linked', 'rezzed'])).toEqual([])
+      // what [AV]prop says on its prop channel (a random channel: llFrand, its own in each object)
       const said = (tr: StepTrace[]) => tr.flatMap((st) => st.chat).filter((c) => c.startsWith('say:-'))
-      expect(said(t.av)).toContain('say:-5218:REM_ALL')
-      expect(said(t.ls)).not.toContain('say:-5218:REM_ALL')
-      expect(said(t.ls)).toContain('say:-5218:REM_WORLD|0')
+        .map((c) => c.replace(/^say:-\d+:/, 'say:<channel>:'))
+      expect(said(t.av)).toContain('say:<channel>:REM_ALL')
+      expect(said(t.ls)).not.toContain('say:<channel>:REM_ALL')
+      expect(said(t.ls)).toContain('say:<channel>:REM_WORLD|0')
     } finally {
       ALL_CHAT = false
     }

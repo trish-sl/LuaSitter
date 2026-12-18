@@ -354,7 +354,7 @@ describe('LuaSitter1: LSsittarget-add when its sitter number changes', () => {
     expect(target(f, 4).x).toBeCloseTo(2, 3)
   })
 
-  it('a copy reset goes back to the placeholder until the next read (as AVsitter1), then takes its sit target again', async () => {
+  it('a copy reset takes its sit target again at once (LSsit answers its announcement)', async () => {
     const f = await seats(2)
     f.script('LSsittarget-add 1').reset()
     f.settle(1_000)
@@ -363,7 +363,8 @@ describe('LuaSitter1: LSsittarget-add when its sitter number changes', () => {
     expect(target(f, 4).x).toBeCloseTo(1, 3)
     f.script('LSsittarget-add 1').reset()
     f.settle(1_000)
-    // reset: back to the placeholder until the next 90180, as AVsitter1's Sittarget-Add
-    expect(target(f, 4).z).toBeCloseTo(0.01, 3)
+    // FIX: AVsitter1's Sittarget-Add kept the placeholder until the next notecard read;
+    // LSsit now answers the reset copy's 90190 announcement with its 90180
+    expect(target(f, 4).x).toBeCloseTo(1, 3)
   })
 })
