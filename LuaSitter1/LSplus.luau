@@ -51,6 +51,7 @@
   - A prop rezzed by a BUTTON (90200) waits 1 s on a timer instead of
     llSleep(1). A link message arriving during that second first completes
     the rez, so messages are handled in the same order as upstream.
+  - FIX: the choosers open with long item names (cut to fit llDialog's 512 bytes).
 ]]
 
 local product_and_version = "LuaSitter LSplus 3.0-lua1"
@@ -82,17 +83,16 @@ local function K(s: string?): uuid
     return touuid(s or "") or NULL_KEY
 end
 
-local function int(v: any): number
-    if type(v) == "number" then
-        return if v >= 0 then math.floor(v) else math.ceil(v)
+local function int(s: string): number
+    local n = tonumber(string.match(s, "^%s*([-+]?%d+)")) or 0
+    if n == 0 and #s > 2 then -- "0x1F": hexadecimal
+        local sign, hex = string.match(s, "^%s*([-+]?)0[xX](%x+)")
+        if hex then
+            n = tonumber(hex, 16) or 0
+            return if sign == "-" then -n else n
+        end
     end
-    local s = tostring(v or "")
-    local sign, hex = string.match(s, "^%s*([-+]?)0[xX](%x+)")
-    if hex then
-        local n = tonumber(hex, 16) or 0
-        return if sign == "-" then -n else n
-    end
-    return tonumber(string.match(s, "^%s*([-+]?%d+)")) or 0
+    return n
 end
 
 local function num(v: any): number
@@ -135,31 +135,23 @@ local function fmtV(v: vector): string
     return "<" .. monoStr(v.x, 5) .. ", " .. monoStr(v.y, 5) .. ", " .. monoStr(v.z, 5) .. ">"
 end
 
-local function L(t: { any }, i: number): string
-    local v = t[i]
-    return if v == nil then "" else tostring(v)
+local function L(t: {string}, i: number): string
+    return t[i] or ""
+end
+
+local function trim(s: string): string
+    return string.match(s, "^%s*(.*%S)") or ""
 end
 
 local function startsWith(s: string, p: string): boolean
     return string.sub(s, 1, #p) == p
 end
 
--- constant lists for ll.ParseStringKeepNulls (not built again on every call)
-local NONE: { string } = {}
-local BAR = { "|" }
-local CARD_SEPS = { " | ", " |", "| ", "|" }
-
-local function split(s: string, sep: string): { string }
-    return ll.ParseStringKeepNulls(s, { sep }, NONE)
-end
-
-local function orderButtons(b: { string }): { string }
+local function orderButtons(b: {string}): {string}
+    -- rows of 3 from the end (the last 12 buttons at most), top row first
     local out = {}
-    -- rows of three from the end: n-2..n, n-5..n-3, n-8..n-6, n-11..n-9
-    for hi = #b, #b - 9, -3 do
-        for i = math.max(hi - 2, 1), hi do
-            table.insert(out, b[i])
-        end
+    for last = #b, #b - 9, -3 do
+        table.move(b, math.max(last - 2, 1), last, #out + 1, out)
     end
     return out
 end
@@ -183,41 +175,27 @@ local function readNotecard(name: string, onLine: (string, number) -> (), onDone
     local lineNo = 1
     local query: uuid? = nil
     local handler: any = nil
-    local function finish()
-        if handler then
-            LLEvents:off("dataserver", handler)
-            handler = nil
-        end
-        onDone(lineNo - 1)
-    end
-    local function pump()
-        while true do
-            local data = ll.GetNotecardLineSync(name, lineNo)
-            if data == NAK then
-                query = ll.GetNotecardLine(name, lineNo)
-                return
-            elseif data == EOF then
-                finish()
+    -- data = line lineNo; goes on with the next lines until one is not cached by the
+    -- simulator (NAK): that one is asked for and comes as a dataserver event
+    local function read(data: string)
+        while data ~= NAK do
+            if data == EOF then
+                LLEvents:off("dataserver", handler)
+                onDone(lineNo - 1)
                 return
             end
             onLine(data, lineNo)
             lineNo += 1
+            data = ll.GetNotecardLineSync(name, lineNo)
         end
+        query = ll.GetNotecardLine(name, lineNo)
     end
     handler = LLEvents:on("dataserver", function(qid: uuid, data: string)
-        if qid ~= query then
-            return
+        if qid == query then
+            read(data)
         end
-        query = nil
-        if data == EOF then
-            finish()
-            return
-        end
-        onLine(data, lineNo)
-        lineNo += 1
-        pump()
     end)
-    pump()
+    read(ll.GetNotecardLineSync(name, lineNo))
 end
 
 local function owner(): string
@@ -250,7 +228,7 @@ end
 -- state
 --------------------------------------------------------------------------
 type Setting = { trigger: string, data: string } -- trigger = pose name
-type Running = { key: string, set: Setting, ptr: number } -- set = the ANIM setting being played
+type Running = { key: string, set: Setting, ptr: number, names: { string }, starts: { number }, length: number? } -- set = the ANIM setting being played
 
 local SITTERS: { string } = {}
 local sticky_rez = false
@@ -300,11 +278,11 @@ local function removeTrigger(list: { Setting }, pose: string): boolean
     return removed
 end
 
-local function lastDataFor(list: { Setting }, pose: string, seps: { string }): string
+local function lastDataFor(list: { Setting }, pose: string, pattern: string): string
     local text = "N/A"
     for _, s in list do
         if s.trigger == pose then
-            text = L(ll.ParseStringKeepNulls(s.data, seps, NONE), 1)
+            text = string.match(s.data, pattern) or ""
         end
     end
     return text
@@ -329,7 +307,7 @@ local function setSitter(i: number, v: string)
 end
 
 local function rez_prop(index: number)
-    local data = split(props[index].data, "|")
+    local data = string.split(props[index].data, "|")
     local object = L(data, 1)
     local r = ll.Euler2Rot(lslVec(L(data, 3)) * DEG_TO_RAD) * ll.GetRot()
     local pos = lslVec(L(data, 2)) * ll.GetRot() + ll.GetPos()
@@ -339,7 +317,7 @@ local function rez_prop(index: number)
 end
 
 local function play_sound(index: number)
-    local data = split(sounds[index].data, "|")
+    local data = string.split(sounds[index].data, "|")
     local snd = L(data, 1)
     local lp = int(L(data, 2))
     local vol = num(L(data, 3))
@@ -352,7 +330,7 @@ end
 
 local give_delay = 0
 local function give_item(index: number, anim: string, id: string)
-    local data = split(items[index].data, "|")
+    local data = string.split(items[index].data, "|")
     local item = L(data, 1)
     local filter = L(data, 2)
     if filter == "" or filter == anim then
@@ -365,48 +343,20 @@ local function give_item(index: number, anim: string, id: string)
     end
 end
 
+-- one tick (one second) of all running sequences
+-- (names and start times were worked out when the sequence started)
 local function sequence()
-    local seq_anims: { string } = {}
-    local seq_ids: { string } = {}
     for _, run in running do
-        local data = split(run.set.data, "|")
-        -- seq = animation:time:animation:time...; step j uses seq[2j+1] and seq[2j+2]
-        local seq = split(L(data, 1), ":")
         local pointer = run.ptr
-        local sequence_length = 0
-        local held = false
-        local j = 0
-        while j <= #seq // 2 do
-            if sequence_length == pointer then
-                local anim = L(seq, 2 * j + 1)
-                if IsInteger(anim) then
-                    anim = facial(int(anim))
+        if not expressions_toggle_off then
+            for j, s in run.starts do
+                if s == pointer then
+                    ll.MessageLinked(LINK_SET, 90001, run.names[j], run.key)
                 end
-                table.insert(seq_anims, anim)
-                table.insert(seq_ids, run.key)
-            end
-            local time = L(seq, 2 * j + 2)
-            if time == "-" then
-                -- "-" holds the expression forever
-                pointer += 1
-                held = true
-                break
-            end
-            sequence_length += int(time)
-            j += 1
-        end
-        if not held then
-            pointer += 1
-            if pointer == sequence_length then
-                pointer = 0
             end
         end
-        run.ptr = pointer
-    end
-    if not expressions_toggle_off then
-        for i, a in seq_anims do
-            ll.MessageLinked(LINK_SET, 90001, a, seq_ids[i])
-        end
+        pointer += 1
+        run.ptr = if pointer == run.length then 0 else pointer
     end
 end
 
@@ -417,7 +367,7 @@ end
 
 local function start_sequence(index: number, anim: string, id: string)
     local set = anims[index]
-    local data = split(set.data, "|")
+    local data = string.split(set.data, "|")
     local filter = L(data, 2)
     if filter == "" or filter == anim then
         for i, run in running do
@@ -428,7 +378,23 @@ local function start_sequence(index: number, anim: string, id: string)
                 break
             end
         end
-        table.insert(running, { key = id, set = set, ptr = 0 })
+        -- animation:time:animation:time...; length: seconds until the sequence starts over
+        -- (nil when a "-" time holds an expression forever)
+        local seq = string.split(L(data, 1), ":")
+        local names, starts = {}, {}
+        local length: number? = 0
+        for j = 1, #seq // 2 * 2 + 1, 2 do
+            local a = L(seq, j)
+            names[#names + 1] = if IsInteger(a) then facial(int(a)) else a
+            starts[#starts + 1] = length
+            local time = L(seq, j + 1)
+            if time == "-" then
+                length = nil
+                break
+            end
+            length += int(time)
+        end
+        running[#running + 1] = { key = id, set = set, ptr = 0, names = names, starts = starts, length = length }
     end
     if #running > 0 then
         setTimer(0.01, onSequenceTimer)
@@ -466,10 +432,10 @@ local function main_menu()
     page = 0
     local text = if camera_position ~= ZERO_VECTOR then "YES" else "N/A"
     local menu_text = "\n" .. product_and_version .. "\nEXTRAS for Pose:" .. pose_name .. "\n\nCamera:" .. text .. "\nProp:"
-    menu_text ..= lastDataFor(props, pose_name, BAR) .. "\nSound:"
-    menu_text ..= lastDataFor(sounds, pose_name, BAR) .. "\nItem:"
-    menu_text ..= lastDataFor(items, pose_name, BAR) .. "\nFace:"
-    menu_text ..= lastDataFor(anims, pose_name, { "|", ":" }) .. "\n"
+    menu_text ..= lastDataFor(props, pose_name, "^[^|]*") .. "\nSound:"
+    menu_text ..= lastDataFor(sounds, pose_name, "^[^|]*") .. "\nItem:"
+    menu_text ..= lastDataFor(items, pose_name, "^[^|]*") .. "\nFace:"
+    menu_text ..= lastDataFor(anims, pose_name, "^[^|:]*") .. "\n"
     dialog(menu_text, { "[TOP]", "[CAMERA]", "[PROPS]", "[SOUNDS]", "[ITEMS]", "[FACES]" })
 end
 
@@ -480,17 +446,19 @@ local function choice_menu(options: { string })
         menu_text = "\nNo items of that type in the prim inventory."
         menu_items = { "[BACK]" }
     else
+        -- FIX: a dialog text of 512 bytes or more shows no dialog at all: cut long names
+        local max = if #table.concat(options) > 440 then 48 else 63
         for i, o in options do
-            table.insert(menu_items, tostring(i))
-            menu_text ..= i .. "." .. o .. "\n"
+            menu_items[#menu_items + 1] = tostring(i)
+            menu_text ..= i .. "." .. ll.GetSubString(o, 1, max) .. "\n"
         end
         while #menu_items < 8 do
-            table.insert(menu_items, "~")
+            menu_items[#menu_items + 1] = "~"
         end
-        table.insert(menu_items, "[CLEAR]")
-        table.insert(menu_items, "[BACK]")
-        table.insert(menu_items, "[PAGE-]")
-        table.insert(menu_items, "[PAGE+]")
+        menu_items[#menu_items + 1] = "[CLEAR]"
+        menu_items[#menu_items + 1] = "[BACK]"
+        menu_items[#menu_items + 1] = "[PAGE-]"
+        menu_items[#menu_items + 1] = "[PAGE+]"
     end
     dialog(menu_text, menu_items)
 end
@@ -502,7 +470,7 @@ local function pageOf(list: { string }, newpage: number): { string }
     local out = {}
     for i = 8 * page + 1, 8 * page + 8 do
         if list[i] then
-            table.insert(out, list[i])
+            out[#out + 1] = list[i]
         end
     end
     return out
@@ -513,7 +481,7 @@ local function get_contents(itype: number, newpage: number): { string }
     for i = 1, ll.GetInventoryNumber(itype) do
         local n = ll.GetInventoryName(itype, i)
         if itype ~= INVENTORY_OBJECT or not table.find(HELPER_NAMES, n) then
-            table.insert(names, n)
+            names[#names + 1] = n
         end
     end
     return pageOf(names, newpage)
@@ -628,7 +596,7 @@ local function onListen(channel: number, name: string, uid: uuid, message: strin
             -- FIX: store the chosen volume (AVsitter1 always stored 1)
             -- volume in compact form for the notecard ("1", "0.8", ...)
             local v = math.floor(volume * 10 + 0.5) / 10
-            table.insert(sounds, { trigger = pose_name, data = sound .. "|" .. loop .. "|" .. tostring(if v == math.floor(v) then math.floor(v) else v) })
+            sounds[#sounds + 1] = { trigger = pose_name, data = sound .. "|" .. loop .. "|" .. tostring(if v == math.floor(v) then math.floor(v) else v) }
             main_menu()
         elseif message == "[LOOP]" or message == "[NO LOOP]" then
             loop = if message == "[LOOP]" then 1 else 0
@@ -652,7 +620,7 @@ local function onListen(channel: number, name: string, uid: uuid, message: strin
                 -- FIX: stop the owner's previous expression before starting the new one
                 remove_sequences(owner())
                 local anim = L(pageOf(facial_anim_list, page), n)
-                table.insert(anims, { trigger = pose_name, data = anim .. ":1|" })
+                anims[#anims + 1] = { trigger = pose_name, data = anim .. ":1|" }
                 local index = findTrigger(anims, pose_name)
                 if index then
                     start_sequence(index, anim_name, owner())
@@ -661,7 +629,7 @@ local function onListen(channel: number, name: string, uid: uuid, message: strin
             elseif menu_type == "[ITEMS]" then
                 removeTrigger(items, pose_name)
                 local item = L(get_contents(INVENTORY_OBJECT, page), n)
-                table.insert(items, { trigger = pose_name, data = item .. "|" })
+                items[#items + 1] = { trigger = pose_name, data = item .. "|" }
                 main_menu()
             end
         else
@@ -677,10 +645,10 @@ local function onListen(channel: number, name: string, uid: uuid, message: strin
                 local target_pos = ((theirs[1] :: vector) - (mine[1] :: vector)) / f
                 local target_rot = (theirs[2] :: quaternion) / f
                 removeTrigger(props, pose_name)
-                table.insert(props, {
+                props[#props + 1] = {
                     trigger = pose_name,
                     data = name .. "|" .. fmtV(target_pos) .. "|" .. fmtV(ll.Rot2Euler(target_rot) * RAD_TO_DEG),
-                })
+                }
                 ll.Say(0, "PROP for pose '" .. pose_name .. "' saved to memory.")
             end
         end
@@ -689,17 +657,16 @@ end
 
 local function readout()
     Readout_Say("-----EXTRAS------------")
-    for _, s in props do
-        Readout_Say("PROP " .. s.trigger .. "|" .. s.data)
+    local function lines(name: string, list: { Setting })
+        for _, s in list do
+            Readout_Say(name .. s.trigger .. "|" .. s.data)
+        end
     end
-    for _, s in sounds do
-        Readout_Say("SOUND " .. s.trigger .. "|" .. s.data)
-    end
-    for _, s in items do
-        Readout_Say("ITEM " .. s.trigger .. "|" .. s.data)
-    end
+    lines("PROP ", props)
+    lines("SOUND ", sounds)
+    lines("ITEM ", items)
     for _, s in anims do
-        local seq = split(s.data, ":")
+        local seq = string.split(s.data, ":")
         for x = 1, #seq, 2 do
             if IsInteger(seq[x]) then
                 seq[x] = facial(int(seq[x]))
@@ -746,7 +713,7 @@ local function onLinkMessage(sender: number, num_: number, msg: string, id: stri
             local expressions_text = if expressions_toggle_off then "OFF" else "ON"
             ll.InstantMessage(K(id), "Facial Expressions " .. expressions_text)
         elseif num_ == 90045 then
-            local data = split(msg, "|")
+            local data = string.split(msg, "|")
             anim_name = L(data, 2)
             local given_posename = L(data, 1)
             if startsWith(given_posename, "S:") then
@@ -898,38 +865,36 @@ end
 
 local function onLine(raw: string, _lineNo: number)
     local data = raw
-    local p = ll.SubStringIndex(data, "◆")
-    if p then
-        data = ll.GetSubString(data, p + 1, -1)
+    local p = string.find(data, "◆", 1, true)
+    if p and p + #"◆" <= #data then -- (a line ending in ◆ stays whole, as in AVsitter1)
+        data = string.sub(data, p + #"◆")
     end
-    data = ll.StringTrim(data, STRING_TRIM)
-    local sp = ll.SubStringIndex(data, " ")
+    data = trim(data)
+    local sp = string.find(data, " ", 1, true)
     local command, rest
     if sp then
-        command = ll.GetSubString(data, 1, sp - 1)
-        rest = ll.GetSubString(data, sp + 1, -1)
+        command = string.sub(data, 1, sp - 1)
+        rest = string.sub(data, sp + 1)
     else
-        command = ll.GetSubString(data, 1, -2)
+        command = string.sub(data, 1, -2)
         rest = data
     end
-    local parts = ll.ParseStringKeepNulls(rest, CARD_SEPS, NONE)
+    local parts = string.split((string.gsub(rest, " ?| ?", "|")), "|")
     data = table.concat(parts, "|", 2)
     local pose = L(parts, 1)
     if startsWith(pose, "S:") then
         pose = string.sub(pose, 3)
     end
-    if command == "PROP" then
-        table.insert(props, { trigger = pose, data = data })
-        Owner_Say("Read settings for Prop '" .. L(parts, 2) .. "'")
-    elseif command == "SOUND" then
-        table.insert(sounds, { trigger = pose, data = data })
-        Owner_Say("Read settings for Sound '" .. L(parts, 2) .. "'")
-    elseif command == "ITEM" then
-        table.insert(items, { trigger = pose, data = data })
-        Owner_Say("Read settings for Item '" .. L(parts, 2) .. "'")
+    local list = if command == "PROP" then props elseif command == "SOUND" then sounds
+        elseif command == "ITEM" then items else nil
+    if list then
+        list[#list + 1] = { trigger = pose, data = data }
+        -- "Prop", "Sound", "Item"
+        Owner_Say("Read settings for " .. string.sub(command, 1, 1) .. string.lower(string.sub(command, 2))
+            .. " '" .. L(parts, 2) .. "'")
     elseif command == "ANIM" then
-        local anim_data = split(data, "|")
-        local seq = split(L(anim_data, 1), ":")
+        local anim_data = string.split(data, "|")
+        local seq = string.split(L(anim_data, 1), ":")
         for i = 1, #seq, 2 do
             local index = table.find(facial_anim_list, seq[i])
             if index then
@@ -937,7 +902,7 @@ local function onLine(raw: string, _lineNo: number)
             end
         end
         anim_data[1] = table.concat(seq, ":")
-        table.insert(anims, { trigger = pose, data = table.concat(anim_data, "|") })
+        anims[#anims + 1] = { trigger = pose, data = table.concat(anim_data, "|") }
         Owner_Say("Read settings for Expressions for '" .. pose .. "'")
     elseif command == "CAMERA" then
         camera_position = lslVec(pose)
@@ -960,7 +925,7 @@ do
     script_channel = if sp then int(string.sub(name, sp)) else 0
     if script_channel == 0 then
         for _ = 1, get_number_of_scripts(SITTER_BASENAME) do
-            table.insert(SITTERS, NULL)
+            SITTERS[#SITTERS + 1] = NULL
         end
         stopSound()
         comm_channel = randomChannel()

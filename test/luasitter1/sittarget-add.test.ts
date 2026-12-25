@@ -1,5 +1,8 @@
 // LuaSitter1 LSsittarget-add: extra sit targets, start order, 90180 heard early, sitter numbers that change.
 //
+// Each extra prim holds a copy named "LSsittarget-add", as when a creator drops the script into each prim
+// in Second Life (rezless 0.20 allows the same name in several prims): f.script('LSsittarget-add', link).
+//
 // Tests marked it.fails show a known bug or difference: they describe what should happen and fail
 // today; the comment above each one says why.
 import { describe, it, expect } from 'vitest'
@@ -48,7 +51,7 @@ describe('LuaSitter1 LSsittarget-add: more prims', () => {
     const f = await buildFurniture({
       sources,
       scripts: ['LSsit', 'LSsit 1', 'LSsit 2'],
-      childScripts: { 3: ['LSsittarget-add'], 4: ['LSsittarget-add 1'] },
+      childScripts: { 3: ['LSsittarget-add'], 4: ['LSsittarget-add'] },
       prims: 4,
       notecards: { LSpos: CARD3 },
       animations: ['anim1'],
@@ -122,15 +125,15 @@ describe('LuaSitter1 LSsittarget-add scripts started one after the other', () =>
     const f = await buildFurniture({
       sources,
       scripts: ['LSsit'],
-      childScripts: { 2: ['LSsittarget-add'], 3: ['LSsittarget-add 1'], 4: ['LSsittarget-add 2'] },
+      childScripts: { 2: ['LSsittarget-add'], 3: ['LSsittarget-add'], 4: ['LSsittarget-add'] },
       prims: 4,
       notecards: { LSpos: 'SITTER 0\nPOSE Sit1|anim1\n{Sit1}<0,0,0.5><0,0,0>' },
       animations: ['anim1'],
     })
     f.script('LSsit').start()
     f.settle(3_000)
-    for (const s of ['LSsittarget-add', 'LSsittarget-add 1', 'LSsittarget-add 2']) {
-      f.script(s).start()
+    for (const link of [2, 3, 4]) {
+      f.script('LSsittarget-add', link).start()
       f.settle(1_000)
     }
     f.settle(3_000)
@@ -146,7 +149,7 @@ describe('LuaSitter1 LSsittarget-add', () => {
     return buildFurniture({
       sources,
       scripts: ['LSsit', 'LSsit 1', 'LSsit 2'],
-      childScripts: { 3: ['LSsittarget-add'], 4: ['LSsittarget-add 1'] },
+      childScripts: { 3: ['LSsittarget-add'], 4: ['LSsittarget-add'] },
       prims: 4,
       notecards: { LSpos: CARD3 },
       animations: ['anim1'],
@@ -166,9 +169,9 @@ describe('LuaSitter1 LSsittarget-add', () => {
     const f = await threeSeats()
     for (const s of ['LSsit', 'LSsit 1', 'LSsit 2']) f.script(s).start()
     f.settle(5_000)
-    f.script('LSsittarget-add').start() // prim 3 first
+    f.script('LSsittarget-add', 3).start() // prim 3 first
     f.settle(1_000)
-    f.script('LSsittarget-add 1').start() // then prim 4
+    f.script('LSsittarget-add', 4).start() // then prim 4
     f.settle(1_000)
     f.setNotecard('LSpos', CARD3) // the sit scripts read it again and send 90180
     f.settle(5_000)
@@ -180,9 +183,9 @@ describe('LuaSitter1 LSsittarget-add', () => {
     const f = await threeSeats()
     for (const s of ['LSsit', 'LSsit 1', 'LSsit 2']) f.script(s).start()
     f.settle(5_000)
-    f.script('LSsittarget-add 1').start() // prim 4 first
+    f.script('LSsittarget-add', 4).start() // prim 4 first
     f.settle(1_000)
-    f.script('LSsittarget-add').start()
+    f.script('LSsittarget-add', 3).start()
     f.settle(1_000)
     f.setNotecard('LSpos', CARD3)
     f.settle(5_000)
@@ -219,7 +222,7 @@ describe('LuaSitter1 LSsittarget-add', () => {
   // remembers the last 90180 of each sitter and applies it again when the list of prims
   // changes.
   it('all scripts started at once: prim 3 takes sitter 1, prim 4 sitter 2 (BUG: 90180 arrives before the 90190 announcements)', async () => {
-    const f = await threeSeats(['LSsittarget-add', 'LSsittarget-add 1'])
+    const f = await threeSeats(['LSsittarget-add', 'LSsittarget-add'])
     f.start()
     f.settle(5_000)
     // the sit scripts read LSpos at once (GetNotecardLineSync) and send 90180 before the
@@ -231,10 +234,10 @@ describe('LuaSitter1 LSsittarget-add', () => {
   })
 
   it('one script reset later: after the notecard is read again both prims are right (no duplicate entry)', async () => {
-    const f = await threeSeats(['LSsittarget-add', 'LSsittarget-add 1'])
+    const f = await threeSeats(['LSsittarget-add', 'LSsittarget-add'])
     f.start()
     f.settle(5_000)
-    f.script('LSsittarget-add').reset()
+    f.script('LSsittarget-add', 3).reset()
     f.settle(1_000)
     f.setNotecard('LSpos', CARD3)
     f.settle(5_000)
@@ -255,7 +258,7 @@ describe('LuaSitter1 LSsittarget-add', () => {
     f.settle(5_000)
     f.script('Sittarget-Add').start()
     f.settle(1_000)
-    f.script('LSsittarget-add').start()
+    f.script('LSsittarget-add', 4).start()
     f.settle(1_000)
     f.setNotecard('LSpos', CARD3)
     f.settle(5_000)
@@ -281,7 +284,7 @@ describe('LuaSitter1: LSsittarget-add and a 90180 heard early', () => {
   }
 
   it('started together, then the notecard edited: the prims follow the new positions', async () => {
-    const f = await started(3, { 3: ['LSsittarget-add'], 4: ['LSsittarget-add 1'] }, 4)
+    const f = await started(3, { 3: ['LSsittarget-add'], 4: ['LSsittarget-add'] }, 4)
     expect(f.prims[2]!.params.sitTarget.offset.x).toBeCloseTo(1, 3)
     expect(f.prims[3]!.params.sitTarget.offset.x).toBeCloseTo(2, 3)
     f.setNotecard('LSpos', CARD3.replace('<1,0,0.5>', '<1.5,0,0.5>').replace('<2,0,0.5>', '<2.5,0,0.5>'))
@@ -291,15 +294,15 @@ describe('LuaSitter1: LSsittarget-add and a 90180 heard early', () => {
   })
 
   it('a prim beyond the last sitter keeps its placeholder sit target', async () => {
-    const f = await started(2, { 3: ['LSsittarget-add'], 4: ['LSsittarget-add 1'] }, 4)
+    const f = await started(2, { 3: ['LSsittarget-add'], 4: ['LSsittarget-add'] }, 4)
     expect(f.prims[2]!.params.sitTarget.offset.x).toBeCloseTo(1, 3)
     expect(f.prims[3]!.params.sitTarget.offset.x).toBeCloseTo(0, 3)
     expect(f.prims[3]!.params.sitTarget.offset.z).toBeCloseTo(0.01, 3)
   })
 
   it('a copy reset later announces itself again: no prim moves to another sitter', async () => {
-    const f = await started(3, { 3: ['LSsittarget-add'], 4: ['LSsittarget-add 1'] }, 4)
-    f.script('LSsittarget-add 1').reset()
+    const f = await started(3, { 3: ['LSsittarget-add'], 4: ['LSsittarget-add'] }, 4)
+    f.script('LSsittarget-add', 4).reset()
     f.settle(2_000)
     // the other prim, answering the new announcement, keeps its own sitter
     expect(f.prims[2]!.params.sitTarget.offset.x).toBeCloseTo(1, 3)
@@ -316,7 +319,7 @@ describe('LuaSitter1: LSsittarget-add when its sitter number changes', () => {
     const f = await buildFurniture({
       sources: SOURCES.ls,
       scripts: ['LSsit', ...Array.from({ length: sitters - 1 }, (_, i) => `LSsit ${i + 1}`)],
-      childScripts: { 3: ['LSsittarget-add'], 4: ['LSsittarget-add 1'] },
+      childScripts: { 3: ['LSsittarget-add'], 4: ['LSsittarget-add'] },
       prims: 4,
       notecards: { LSpos: card(sitters) },
       animations: ['anim1'],
@@ -324,7 +327,7 @@ describe('LuaSitter1: LSsittarget-add when its sitter number changes', () => {
     for (const s of ['LSsit', ...Array.from({ length: sitters - 1 }, (_, i) => `LSsit ${i + 1}`)]) f.script(s).start()
     f.settle(5_000)
     // prim 4 is added first: it is sitter 1 and takes sitter 1's sit target
-    f.script('LSsittarget-add 1').start()
+    f.script('LSsittarget-add', 4).start()
     f.settle(1_000)
     f.setNotecard('LSpos', card(sitters))
     f.settle(5_000)
@@ -335,7 +338,7 @@ describe('LuaSitter1: LSsittarget-add when its sitter number changes', () => {
 
   it('two sitters: prim 3 added later makes prim 4 sitter 2, which does not exist; prim 4 goes back to the placeholder', async () => {
     const f = await seats(2)
-    f.script('LSsittarget-add').start()
+    f.script('LSsittarget-add', 3).start()
     f.settle(1_000)
     expect(target(f, 4).x).toBeCloseTo(0, 3)
     expect(target(f, 4).z).toBeCloseTo(0.01, 3)
@@ -349,19 +352,19 @@ describe('LuaSitter1: LSsittarget-add when its sitter number changes', () => {
 
   it('three sitters: prim 4 takes the remembered sit target of sitter 2 at once', async () => {
     const f = await seats(3)
-    f.script('LSsittarget-add').start()
+    f.script('LSsittarget-add', 3).start()
     f.settle(1_000)
     expect(target(f, 4).x).toBeCloseTo(2, 3)
   })
 
   it('a copy reset takes its sit target again at once (LSsit answers its announcement)', async () => {
     const f = await seats(2)
-    f.script('LSsittarget-add 1').reset()
+    f.script('LSsittarget-add', 4).reset()
     f.settle(1_000)
     f.setNotecard('LSpos', card(2))
     f.settle(5_000)
     expect(target(f, 4).x).toBeCloseTo(1, 3)
-    f.script('LSsittarget-add 1').reset()
+    f.script('LSsittarget-add', 4).reset()
     f.settle(1_000)
     // FIX: AVsitter1's Sittarget-Add kept the placeholder until the next notecard read;
     // LSsit now answers the reset copy's 90190 announcement with its 90180

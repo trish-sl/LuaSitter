@@ -1,6 +1,6 @@
 // LS-setup-checker: REPORT, PERMS, ANIMS, the chooser, timeouts and self-removal, odd inventories.
 import { describe, it, expect } from 'vitest'
-import { InventoryType } from '@rezless/vitest'
+import { BUILT_IN_ANIMATIONS, InventoryType } from '@rezless/vitest'
 import { buildFurniture, LS2_SCRIPTS, OWNER } from '../../helpers/furniture.js'
 import type { Furniture } from '../../helpers/furniture.js'
 import { owner, PERM_MODIFY } from './_helpers.js'
@@ -536,4 +536,41 @@ describe('LS-setup-checker faces / camera names', () => {
     expect(said).toContain('----SETUP----')
     expect(said).not.toContain('MIXED')
   })
+})
+
+describe('LS-setup-checker ANIMS: what counts as used', () => {
+  it('expressions, BUTTON 90001 animations and built-in animations are not reported (FIX)', async () => {
+    const f = await buildFurniture({
+      sources: LS2_SCRIPTS, scripts: ['LS-setup-checker'], animations: ['anim1', 'myface', 'wave', 'junk'],
+      notecards: { LSpos: 'SITTER 0\nPOSE Sit|anim1\nPOSE Dance|dance1\nPOSE Lost|nowhere\nANIM Sit|myface|1\nBUTTON Wave|90001|wave' },
+    })
+    f.start()
+    f.click({ key: OWNER, name: 'Owner Resident' }, 'ANIMS')
+    f.settle(3_000)
+    const said = [...f.printed('LS-setup-checker'), ...f.script('LS-setup-checker').chat.map((c) => c.text)].join('\n')
+    expect(said).toContain('junk')
+    expect(said).toContain("'nowhere' not found")
+    expect(said).not.toContain('myface')
+    expect(said).not.toContain('wave')
+    expect(said).not.toContain('dance1')
+  })
+
+  for (const button of ['ANIMS', 'NOTECARD']) {
+    it(`${button} knows every built-in animation, and no others`, async () => {
+      // names that look built-in, but Second Life has no such animations
+      const others = ['cry', 'kneel_left', 'kneel_right', 'lol', 'target', 'uphillwalk', 'express_embarrased_emote']
+      const names = [...BUILT_IN_ANIMATIONS.keys(), 'DANCE1', ...others]
+      const f = await buildFurniture({
+        sources: LS2_SCRIPTS, scripts: ['[LS]sit', 'LS-setup-checker'],
+        notecards: { LSpos: ['SITTER 0', ...names.map((n, i) => `POSE P${i}|${n}`)].join('\n') },
+      })
+      f.start()
+      if (f.dialogsFor(owner).length === 0) f.touch(owner)
+      f.click(owner, button)
+      f.settle(10_000)
+      const said = [...f.printed('LS-setup-checker'), ...f.script('LS-setup-checker').chat.map((c) => c.text)].join('\n')
+      const missing = [...said.matchAll(/animation '([^']+)' (?:is )?not (?:found )?in inventory/gi)].map((m) => m[1]!)
+      expect([...new Set(missing)].sort()).toEqual([...others].sort())
+    })
+  }
 })

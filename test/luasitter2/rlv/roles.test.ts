@@ -8,45 +8,11 @@
 import { describe, it, expect } from 'vitest'
 import { buildFurniture, LS2_SCRIPTS, OWNER } from '../../helpers/furniture.js'
 import type { Furniture, Avatar } from '../../helpers/furniture.js'
-import { answer, channelOf, hover, lastRlv, NAK, near, type Options, relayConfirms, relayed } from './_helpers.js'
+import { answer, channelOf, hover, lastRlv, near, relayConfirms, relayed, card, furniture } from './_helpers.js'
 
 /** The role question shown to an avatar, if any. */
 const roleDialog = (f: Furniture, av: Avatar) =>
   f.dialogsFor(av).filter((d) => d.script === '[LS]root-RLV' && d.message.includes('Please select your role')).at(-1)
-
-const SEAT = (n: number) => `SITTER ${n}
-POSE Wait|wait
-POSE Dom1|dom
-POSE Sub1|sub
-POSE Other|other
-{Wait}<0,0.3,0.5><0,0,0>
-{Dom1}<0,0.3,0.5><0,0,0>
-{Sub1}<0,0.3,0.5><0,0,0>
-{Other}<0,0.3,0.5><0,0,0>`
-
-/** A pose notecard with RLV settings and one SITTER section per role. */
-const card = (settings: string, seats = 2) =>
-  [settings, ...Array.from({ length: seats }, (_, i) => SEAT(i))].join('\n')
-
-/**
- * [LS]sit per seat, [LS]root-RLV, [LS]root-control and [LS]root-security (touches go
- * through it, as in every RLV build). The avatars stand 2 m from the furniture, in
- * range of the relay search (20 m).
- */
-async function furniture(settings: string, opts: Options = {}) {
-  const seats = opts.seats ?? 2
-  const sits = ['[LS]sit', ...Array.from({ length: seats - 1 }, (_, i) => `[LS]sit ${i + 1}`)]
-  const f = await buildFurniture({
-    sources: LS2_SCRIPTS,
-    scripts: opts.scripts ?? [...sits, '[LS]root-RLV', '[LS]root-control', '[LS]root-security', ...(opts.extra ?? [])],
-    prims: seats,
-    notecards: { [opts.cardName ?? 'LSpos']: card(settings, seats) },
-    animations: ['wait', 'dom', 'sub', 'other'],
-  })
-  if (opts.nak) f.script('[LS]root-RLV').mock('llGetNotecardLineSync', () => NAK)
-  f.start()
-  return f
-}
 
 describe('LuaSitter2 [LS]root-RLV roles (ONSIT ASK)', () => {
   const card = (settings: string) => `${settings}

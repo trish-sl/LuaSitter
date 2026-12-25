@@ -85,7 +85,7 @@ local function isKey(s: string?): boolean
 end
 
 local function trim(s: string?): string
-    return ll.StringTrim(s or "", STRING_TRIM)
+    return string.match(s or "", "^%s*(.*%S)") or ""
 end
 
 --------------------------------------------------------------------------
@@ -127,7 +127,7 @@ local lm_timer: any = nil
 local function seatList(): {Seat}
     local list = {}
     for _, s in seats do
-        table.insert(list, s)
+        list[#list + 1] = s
     end
     table.sort(list, function(a, b)
         return a.sc < b.sc
@@ -147,8 +147,8 @@ local function scanPrims(): ({string}, {number})
     for link = first, last do
         -- FIX (as in [LS]LockGuard): sitting avatars are never ring prims
         if ll.GetAgentSize(ll.GetLinkKey(link)) == ZERO_VECTOR then
-            table.insert(names, ll.GetLinkName(link))
-            table.insert(links, link)
+            names[#names + 1] = ll.GetLinkName(link)
+            links[#links + 1] = link
         end
     end
     return names, links
@@ -336,7 +336,7 @@ local function apply(seat: Seat)
                         end
                     end
                 end
-                table.insert(seat.lm, { link = link, lmcode = want[i], state = 0 })
+                seat.lm[#seat.lm + 1] = { link = link, lmcode = want[i], state = 0 }
                 ll.RegionSayTo(K(seat.avatar), LM_CHANNEL, seat.avatar .. want[i])
             end
         end
@@ -377,7 +377,7 @@ end
 -- notecard
 --------------------------------------------------------------------------
 local function problem(line: number, text: string)
-    table.insert(problems, { line = line, text = text })
+    problems[#problems + 1] = { line = line, text = text }
 end
 
 local function parseLine(data: string, n: number)
@@ -392,19 +392,19 @@ local function parseLine(data: string, n: number)
     local sp = string.find(line, " ", 1, true)
     local command = ll.ToUpper(if sp then string.sub(line, 1, sp - 1) else line)
     local rest = if sp then string.sub(line, sp + 1) else ""
-    local parts = ll.ParseStringKeepNulls(rest, {" | ", " |", "| ", "|"}, {})
+    local parts = string.split((string.gsub(rest, " ?| ?", "|")), "|")
     for i, p in parts do
         parts[i] = trim(p)
     end
     if command == "STYLE" then
-        local protocol = ll.ToLower(parts[1] or "")
+        local protocol = string.lower(parts[1] or "")
         if protocol == "lockguard" then
             lg_params = parts[2] or ""
         elseif protocol == "lockmeister" then
             local t = ll.ParseString2List(parts[2] or "", {" "}, {})
             local i = 1
             while i <= #t do
-                local word = ll.ToLower(t[i])
+                local word = string.lower(t[i])
                 local a, b, c = tonumber(trim(t[i + 1])), tonumber(trim(t[i + 2])), tonumber(trim(t[i + 3]))
                 if word == "size" and a and b then
                     lm_size = vector(a, b, 0)
@@ -443,8 +443,8 @@ local function parseLine(data: string, n: number)
         end
         local links: {string} = {}
         local list = parts[3] or ""
-        if list ~= "" and ll.ToLower(list) ~= "none" then
-            links = ll.ParseStringKeepNulls(list, {","}, {})
+        if list ~= "" and string.lower(list) ~= "none" then
+            links = string.split(list, ",")
             for i, l in links do
                 links[i] = trim(l)
                 if links[i] == "" then
@@ -457,7 +457,7 @@ local function parseLine(data: string, n: number)
                 return
             end
         end
-        local protocol = ll.ToLower(parts[4] or "")
+        local protocol = string.lower(parts[4] or "")
         local lm = default_lm
         if protocol == "lockmeister" then
             lm = true
@@ -470,12 +470,12 @@ local function parseLine(data: string, n: number)
         local key = pose .. "|" .. (if sitter == "*" then "*" else tostring(int(sitter)))
         local old = CHAINS[key]
         if old then
-            problem(n, "CHAIN " .. key .. " is already on line " .. tostring(old.line) .. " (this line is ignored)")
+            problem(n, "CHAIN " .. key .. " is already on line " .. old.line .. " (this line is ignored)")
             return
         end
         local c: Chain = { links = links, lm = lm, line = n }
         CHAINS[key] = c
-        table.insert(CHAIN_ORDER, c)
+        CHAIN_ORDER[#CHAIN_ORDER + 1] = c
     elseif command == "TOGGLE" then
         local any = false
         for i = 1, 3 do
@@ -577,10 +577,10 @@ local function load()
             local out = { ll.GetScriptName() .. ": please check \"" .. CARD .. "\":" }
             for i, p in problems do
                 if i > MAX_REPORT then
-                    table.insert(out, "... and " .. tostring(#problems - MAX_REPORT) .. " more.")
+                    out[#out + 1] = "... and " .. (#problems - MAX_REPORT) .. " more."
                     break
                 end
-                table.insert(out, if p.line > 0 then "line " .. tostring(p.line) .. ": " .. p.text else p.text)
+                out[#out + 1] = if p.line > 0 then "line " .. p.line .. ": " .. p.text else p.text
             end
             print(table.concat(out, "\n"))
         end
@@ -589,34 +589,26 @@ local function load()
             apply(s)
         end
     end
-    local function pump()
-        while true do
-            local data = ll.GetNotecardLineSync(CARD, lineNo)
-            if data == NAK then
-                query = ll.GetNotecardLine(CARD, lineNo)
-                return
-            elseif data == EOF or my_load ~= load_id then
+    -- data = line lineNo; goes on with the next lines until one is not cached by the
+    -- simulator (NAK): that one is asked for and comes as a dataserver event
+    local function read(data: string)
+        while data ~= NAK do
+            if data == EOF or my_load ~= load_id then
                 finish()
                 return
             end
             parseLine(data, lineNo)
             lineNo += 1
+            data = ll.GetNotecardLineSync(CARD, lineNo)
         end
+        query = ll.GetNotecardLine(CARD, lineNo)
     end
     handler = LLEvents:on("dataserver", function(qid: uuid, data: string)
-        if qid ~= query then
-            return
+        if qid == query then
+            read(data)
         end
-        query = nil
-        if data == EOF or my_load ~= load_id then
-            finish()
-            return
-        end
-        parseLine(data, lineNo)
-        lineNo += 1
-        pump()
     end)
-    pump()
+    read(ll.GetNotecardLineSync(CARD, lineNo))
 end
 
 --------------------------------------------------------------------------
@@ -632,7 +624,7 @@ LLEvents:on("link_message", function(sender: number, num: number, msg: string, i
         local list: {Seat} = {}
         for _, s in all do
             if s.avatar == target then
-                table.insert(list, s)
+                list[#list + 1] = s
             end
         end
         if #list == 0 then
@@ -668,7 +660,7 @@ LLEvents:on("link_message", function(sender: number, num: number, msg: string, i
         if not isKey(id) then
             return
         end
-        local data = ll.ParseStringKeepNulls(msg, {"|"}, {})
+        local data = string.split(msg, "|")
         local sc = int(data[1])
         -- the avatar left another seat
         for osc, s in seats do
@@ -704,7 +696,7 @@ LLEvents:on("link_message", function(sender: number, num: number, msg: string, i
         dropSeat(int(msg))
         dropSeat(int(id))
     elseif num == 90500 and props_mode then
-        local data = ll.ParseStringKeepNulls(msg, {"|"}, {})
+        local data = string.split(msg, "|")
         local event = data[1] or ""
         local prop_key = data[6] or ""
         if not isKey(prop_key) then
@@ -765,12 +757,12 @@ LLEvents:on("listen", function(channel: number, _name: string, id: uuid, msg: st
             return
         end
         local avatar = seat.avatar
-        if ll.GetSubString(msg, 1, 36) ~= avatar then -- the target key must be that sitter
+        if string.sub(msg, 1, 36) ~= avatar then -- the target key must be that sitter
             return
         end
-        if ll.GetSubString(msg, -3, -1) == " ok" then
+        if string.sub(msg, -3, -1) == " ok" then
             -- LMV1: request AVATAR_UUIDlmcode, reply AVATAR_UUIDlmcode ok
-            local lmcode = ll.GetSubString(msg, 37, -4)
+            local lmcode = string.sub(msg, 37, -4)
             local e = lmFind(seat, lmcode)
             if not e or e.state ~= 0 then
                 return
@@ -819,10 +811,10 @@ LLEvents:on("listen", function(channel: number, _name: string, id: uuid, msg: st
 end)
 
 LLEvents:on("changed", function(change: number)
-    if bit32.band(change, CHANGED_INVENTORY) ~= 0 and cardSig() ~= card_sig then
+    if bit32.btest(change, CHANGED_INVENTORY) and cardSig() ~= card_sig then
         load()
     end
-    if bit32.band(change, CHANGED_LINK) ~= 0 then
+    if bit32.btest(change, CHANGED_LINK) then
         -- nobody sits any more (for example a sit script was reset): clear everything
         if ll.GetAgentSize(ll.GetLinkKey(ll.GetNumberOfPrims())) == ZERO_VECTOR then
             for _, s in seatList() do

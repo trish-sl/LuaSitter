@@ -1,7 +1,7 @@
 // LuaSitter1 LSplus [EXTRA] menu: camera, props, sounds, items, faces, [CLEAR], [BACK], paging, owner only.
 import { describe, it, expect } from 'vitest'
 import { makeInventoryItem, InventoryType, loadLinkset } from '@rezless/vitest'
-import { buildFurniture, OWNER, REGION } from '../../helpers/furniture.js'
+import { buildFurniture, OWNER, REGION, LS1_SCRIPTS } from '../../helpers/furniture.js'
 import type { Avatar, Furniture, FurnitureOptions } from '../../helpers/furniture.js'
 import { addSound, CARD, faces, furniture, ims, printed, SILENCE, sound, sources } from './_helpers.js'
 
@@ -568,5 +568,27 @@ PROP S:Hug|ball|<0,0,1>|<0,0,0>`
     expect(menuText(f)).toContain('1.express_smile')
     f.click(owner, '[PAGE-]')
     expect(menuText(f)).toContain('1.express_afraid_emote')
+  })
+})
+
+describe('LSplus and LSadjuster: choosers with long item names', () => {
+  it('the chooser opens with 9 names of 60 characters (FIX)', async () => {
+    const names = Array.from({ length: 9 }, (_, i) => `${i} animation with a rather long name to show the limit of it.`)
+    const boss = { key: OWNER, name: 'Owner Resident' }
+    const f = await buildFurniture({
+      sources: LS1_SCRIPTS, scripts: ['LSsit', 'LSplus', 'LSadjuster'], notecards: { LSpos: 'SITTER 0\nPOSE A|anim1' },
+      animations: ['anim1', ...names], objects: Object.fromEntries(names.map((n) => [n, []])),
+    })
+    f.start()
+    f.sit(boss)
+    f.settle(2_000)
+    f.sendLinked('LSadjuster', 90160, '0', OWNER)
+    f.click(boss, '[POSE]')
+    expect(f.lastDialog(boss)).toMatchObject({ script: 'LSadjuster' })
+    expect(f.lastDialog(boss).message).toContain('0 animation with a rather long name')
+    f.sendLinked('LSplus', 90140, '', OWNER)
+    f.click(boss, '[PROPS]')
+    expect(f.lastDialog(boss)).toMatchObject({ script: 'LSplus' })
+    expect(f.lastDialog(boss).message).toContain('0 animation with a rather long name')
   })
 })

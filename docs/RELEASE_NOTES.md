@@ -61,6 +61,9 @@ Sitting:
 - A pose notecard too big for the script's memory crashed `[LS]sit`, `[LS]faces` or `[LS]camera`. They stop reading and tell the owner on which line.
 - [SAVE ALL] deleted the wrong personal positions.
 - A sit target number out of range in a prim description broke the sit targets.
+- With sit scripts in several prims, "Harder >>", "<< Softer", [HELPER] and [ADJUST] acted on every set, not only the sitter's own.
+- A pose with several animations stopped at its current one when another sitter stood up.
+- After a swap, the [ADJUST] dialog of the sitter who left a seat still moved the new sitter.
 
 Menus:
 
@@ -69,9 +72,11 @@ Menus:
 - `[LS]menu`: link messages 90004 and 90005 did not open the requested submenu (AVsitter PR #78, issues #75 and #77).
 - `[LS]menu` prop chooser and `[LS]adjuster` choosers: with several long names, no chooser appeared.
 - `[LS]select`: choosing your own seat swapped you with yourself (AVsitter PR #158).
+- `[LS]select`: with sit scripts in several prims, changing seats in one set also swapped the sitters of the other sets.
 - `[LS]root-control`: sitter buttons in "Which avatar?" were scrambled with more than 3 sitters, and sitters whose names start alike shared one button.
 - `[LS]root-security`: a sitter who lost menu access could keep using a menu that was already open.
 - Favourites: the page buttons counted the wrong list.
+- Favourites: a pose name over 24 bytes made the favourites menu disappear, and with sit scripts in several prims the sets shared one list.
 
 DUMP and adjuster:
 
@@ -81,6 +86,9 @@ DUMP and adjuster:
 - After the furniture was sold in place, the setup commands (`/5 cleanup` and others) still answered the previous owner (also in LuaSitter1).
 - Saving a camera for sitter N without a `[LS]camera N` copy saved nothing and said nothing. The adjuster tells the owner to add the copy.
 - The camera [CLEAR] skipped the last prim.
+- After a [SWAP] to an empty seat, the old seat's `[LS]camera` copy still set the sitter's camera.
+- [NEW]: a submenu or pose added before the current pose made the menu name, and [SAVE] change, another pose (also in LuaSitter1).
+- [NEW] > [SYNC]: with many sitters and long animation names, the box for the pose name did not open.
 
 RLV (`[LS]root-RLV`):
 
@@ -95,6 +103,11 @@ RLV (`[LS]root-RLV`):
 - Un/Dress > Browse #RLV failed with a long folder name in non-Latin letters.
 - Listens leaked on every sit and relay search until the listen limit was reached.
 - Without a ROLES line, ONSIT CAPTURE did nothing until someone stood up.
+- Capture, clicked in a menu opened before the avatar stood up, restricted an avatar who was no longer sitting.
+- After the timelock released a captive, a menu that was still open could lock everyone out, the controller included.
+- "Lock menu", clicked in an old menu after the last release, locked the furniture with nobody captured.
+- A captive who logged on again free was still shown as captive in the hover text.
+- Avatars whose names start alike had the same button in "Which submissive?" and "Capture new…".
 
 Props, sequences and Xcite!:
 
@@ -112,9 +125,17 @@ Updater:
 - Updates with many items skipped the items past Second Life's 1024-byte chat limit. (The original LSL sender still has this limit with a long item list: use `LS-update-sender` for big updates.)
 - The sender often missed furniture that answered late ("Found 0 prims").
 - The receiver left its name label on the furniture when it removed itself.
+- Update deleted the props that are in the furniture but not in the sender. `LS-update-sender` with the current `LS-update-receiver` now replaces only the props that changed.
+
+Setup checker:
+
+- ANIMS listed animations used by ANIM and BUTTON lines as unused (and YES deleted them), and Second Life's built-in animations as missing.
 
 LuaSitter1:
 
+- `LSsit`: when two avatars sat down in the same frame, or one sat as another stood up, one of them got no pose.
+- `LSsit` and `LSselect`: a pose, menu or seat name over 24 bytes made the whole menu disappear. Long names are shortened on the button only.
+- `LSplus` and `LSadjuster` choosers: with several long names, no chooser appeared.
 - `LSadjuster`: [HELPER] from a SYNC pose rezzed a helper for the first sitter only.
 - `LSsittarget-add`: copies added one after the other could take the same sit target.
 - `LSsittarget-add`: after Reset Scripts, the extra sit prims kept a placeholder sit target until the notecard was read again. `LSsit` now sends their sit targets again when they announce themselves.

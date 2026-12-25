@@ -3,34 +3,8 @@
 import { describe, it, expect } from 'vitest'
 import { loadLinkset, makeInventoryItem, InventoryType } from '@rezless/vitest'
 import path from 'node:path'
-import { buildFurniture, LS2_SCRIPTS, OWNER, REGION, INERT } from '../../helpers/furniture.js'
-import type { Furniture } from '../../helpers/furniture.js'
-import { CARD, furniture, owner, PIN, RECEIVER } from './_helpers.js'
-
-/** A sender object `dx` m east of the furniture: the sender script, plus scripts (by source) and items. */
-async function senderNear(f: Furniture, opts: { dx?: number; scripts?: Record<string, string | typeof INERT>; items?: ReturnType<typeof makeInventoryItem>[] } = {}) {
-  const scripts = [{ name: 'LS-update-sender', source: path.normalize(LS2_SCRIPTS['LS-update-sender']!) as string | typeof INERT }]
-  for (const [name, source] of Object.entries(opts.scripts ?? {})) {
-    scripts.push({ name, source: typeof source === 'string' ? path.normalize(source) : source })
-  }
-  const l = await loadLinkset({
-    world: f.world, region: REGION, owner: OWNER, position: { x: 128 + (opts.dx ?? 0), y: 128, z: 25 },
-    prims: [{ name: 'Sender', scripts, inventory: opts.items ?? [] }],
-  })
-  const s = l.scripts['LS-update-sender']!
-  s.start()
-  f.settle(1_000)
-  const touch = () => {
-    l.linkset.touch(1, { avatar: owner })
-    f.settle(1_000)
-  }
-  const choose = (button: string, wait = 1_000) => {
-    s.answerDialog(button, { name: owner.name })
-    f.settle(wait)
-  }
-  const told = () => s.chat.filter((c) => c.channel === 0).map((c) => c.text)
-  return { l, s, touch, choose, told }
-}
+import { buildFurniture, GROUP, LS2_SCRIPTS, OTHER_GROUP, OWNER, REGION, INERT } from '../../helpers/furniture.js'
+import { CARD, furniture, owner, PIN, RECEIVER, senderNear } from './_helpers.js'
 
 const newCard = (key: string) => makeInventoryItem({
   name: 'LSpos', type: InventoryType.NOTECARD, key, notecardLines: ['SITTER 0', 'POSE New|anim1'], creator: OWNER,
@@ -215,6 +189,21 @@ describe('LuaSitter2 remote updater', () => {
     expect(u.f.prims[0]!.inventory.map((i) => i.name)).toContain(RECEIVER)
   })
 
+  it('the menu opens for the owner and for avatars in the group of the sender', async () => {
+    const f = await buildFurniture({ sources: LS2_SCRIPTS, scripts: ['LS-update-sender'] })
+    f.start()
+    f.setGroup(GROUP)
+    const alice = f.avatar('Alice')
+    const bob = f.avatar('Bob')
+    f.wearTag(bob, OTHER_GROUP)
+    f.touch(alice) // no active group
+    f.touch(bob)
+    expect([...f.dialogsFor(alice), ...f.dialogsFor(bob)]).toEqual([])
+    f.wearTag(alice, GROUP)
+    f.touch(alice)
+    expect(f.lastDialog(alice).buttons).toContain('Update')
+  })
+
   it('reports completion when no furniture answers (upstream looped forever)', async () => {
     const f = await buildFurniture({ sources: LS2_SCRIPTS, scripts: ['LS-update-sender'] })
     f.start()
@@ -364,7 +353,7 @@ describe('LS-update-sender: what it sends', () => {
     expect(f.prims[0]!.inventory.find((i) => i.name === '[LS]select')!.script!.running).toBe(false)
   })
 
-  it('resends the props when it sends a new receiver (which drops the objects)', async () => {
+  it('sending a new receiver neither deletes nor resends the props that are the same', async () => {
     const f = await furniture({ objects: { ball: [] } })
     const ballKey = f.prims[0]!.inventory.find((i) => i.name === 'ball')!.key
     const ball = makeInventoryItem({ name: 'ball', type: InventoryType.OBJECT, key: ballKey, creator: OWNER })
@@ -372,7 +361,7 @@ describe('LS-update-sender: what it sends', () => {
     u.touch()
     u.choose('Update', 15_000)
     expect(u.told().some((t) => t.startsWith(`Sending: ${RECEIVER} to `))).toBe(true)
-    expect(u.told().some((t) => t.startsWith('Sending: ball to '))).toBe(true)
+    expect(u.told().some((t) => t.startsWith('Sending: ball to '))).toBe(false)
     expect(f.prims[0]!.inventory.map((i) => i.name)).toContain('ball')
   })
 })

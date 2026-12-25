@@ -3,27 +3,7 @@
 import { describe, it, expect } from 'vitest'
 import { buildFurniture, LS2_SCRIPTS } from '../../helpers/furniture.js'
 import type { Avatar, Furniture } from '../../helpers/furniture.js'
-import { align, FRAME, linked, plugin, poses, problems, sitNow, standNow, wa } from './_helpers.js'
-
-/** n sitters, each with SYNC Hug (hug_N) first, then POSE Relax (relax_N). */
-function card(n: number): string {
-  const lines: string[] = []
-  for (let i = 0; i < n; i++) {
-    lines.push(`SITTER ${i}|Seat${i}`, `SYNC Hug|hug_${i}`, `POSE Relax|relax_${i}`,
-      `{Hug}<${i},0,0.5><0,0,0>`, `{Relax}<${i},0,0.5><0,0,90>`)
-  }
-  return lines.join('\n')
-}
-
-function anims(n: number): string[] {
-  const a: string[] = []
-  for (let i = 0; i < n; i++) a.push(`hug_${i}`, `relax_${i}`)
-  return a
-}
-
-let n = 0
-
-const frames = (f: Furniture, n: number) => f.advance(n * FRAME + 1)
+import { align, FRAME, linked, plugin, poses, problems, sitNow, standNow, wa, card, anims, seatCard, frames } from './_helpers.js'
 
 interface Opts { scripts?: string[]; prims?: number; descs?: string[]; seed?: [string, string][]; extra?: string[] }
 
@@ -39,13 +19,6 @@ async function build(card: string, opts: Opts = {}): Promise<Furniture> {
   if (opts.seed) f.script('[LS]sit').seedLinksetData(opts.seed.map(([k, v]) => [k, { value: v }]))
   f.start()
   return f
-}
-
-/** n "[LS]sit" copies, one prim each; seat i plays Sit|anim(i+1). */
-function seatCard(n: number, head = ''): string {
-  const lines: string[] = head ? [head] : []
-  for (let i = 0; i < n; i++) lines.push(`SITTER ${i}|Seat${i}`, `POSE Sit|anim${i + 1}`, `{Sit}<${i},0,0.5><0,0,0>`)
-  return lines.join('\n')
 }
 
 describe('[LS]sit: swapping', () => {
@@ -430,5 +403,30 @@ describe('[LS]sit: SET >= 0, a CHANGED_LINK while a swap waits for its 90070', (
     expect(linked(f, 90060).slice(n60)).toEqual([])
     expect(linked(f, 90070).length - n70).toBe(2)
     expect([f.playing(alice), f.playing(bob), f.playing(carol)]).toEqual([['anim2'], ['anim1'], []])
+  })
+})
+
+describe('[LS]sit: dialogs open across a swap', () => {
+  it('the [ADJUST] dialog of the sitter who left a seat does not move the new sitter (FIX)', async () => {
+    const f = await buildFurniture({
+      sources: LS2_SCRIPTS, scripts: ['[LS]sit', '[LS]sit 1'], prims: 2, animations: ['anim1', 'anim2'],
+      notecards: { LSpos: 'MTYPE 1\nSITTER 0\nPOSE Sit|anim1\n{Sit}<0,0,0.5><0,0,0>\nSITTER 1\nPOSE Sit|anim2\n{Sit}<1,0,0.5><0,0,0>' },
+    })
+    f.start()
+    const [alice, bob] = [f.avatar('Alice'), f.avatar('Bob')]
+    f.sit(alice)
+    f.sit(bob)
+    f.touch(alice)
+    f.click(alice, '[ADJUST]')
+    const open = f.lastDialog(alice)
+    expect(open.buttons).toContain('Z+')
+    f.broadcast(90030, '0', '1')
+    f.settle(2_000)
+    const before = JSON.stringify(wa(f, bob).position)
+    const dialogs = f.dialogsFor(bob).length
+    f.say(alice, open.channel, 'Z+')
+    f.settle(2_000)
+    expect(JSON.stringify(wa(f, bob).position)).toBe(before)
+    expect(f.dialogsFor(bob).length).toBe(dialogs)
   })
 })

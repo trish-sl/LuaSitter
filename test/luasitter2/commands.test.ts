@@ -3,7 +3,7 @@
 import { describe, it, expect } from 'vitest'
 import { buildFurniture, LS2_SCRIPTS, OWNER } from '../helpers/furniture.js'
 import type { Furniture, Avatar } from '../helpers/furniture.js'
-import { NAK, twoSitters } from './_helpers.js'
+import { NAK, twoSitters, twoSets, SET1, SET2 } from './_helpers.js'
 
 const COUPLE = (settings = '') => `${settings}
 SITTER 0
@@ -36,19 +36,13 @@ async function furniture(settings = '', extra: string[] = ['[LS]commands']) {
 const told = (f: Furniture, av: Avatar) =>
   f.script('[LS]commands').chat.filter((c) => c.to?.toLowerCase() === av.key).map((c) => c.text)
 
-const CONTROL_FWD = 0x1
-
-const CONTROL_LEFT = 0x4
-
-const CONTROL_UP = 0x10
-
-const CONTROL_ROT_LEFT = 0x100
-
 /** Where [LS]sit last placed its sitter (llSetLinkPrimitiveParamsFast position). */
 function lastPlacement(f: Furniture, script = '[LS]sit'): string {
   const calls = f.script(script).callsOf('llSetLinkPrimitiveParamsFast')
   return JSON.stringify(calls.at(-1)?.args ?? null)
 }
+
+const CONTROL_FWD = 0x1
 
 const CONTROL_DOWN = 0x20
 
@@ -190,14 +184,19 @@ describe('LuaSitter2 [LS]commands: keys', () => {
     expect(cmd.controls).not.toBeNull()
     expect(f.lastDialog(alice).message).toContain('Personal adjustment:') // the menu stays open
     const before = lastPlacement(f)
-    cmd.sendControl(CONTROL_FWD)
-    cmd.sendControl(0)
+    // Alice's viewer taps the up arrow (rezless 0.19: held movement keys send control events to the
+    // script that took them)
+    f.holdKeys(alice, ['forward'])
+    f.advance(100)
+    f.releaseKeys(alice)
     f.settle(500)
     expect(f.linked()).toContainEqual({ num: 90018, str: 'fwd', id: alice.key })
     const after = lastPlacement(f)
     expect(after).not.toBe(before)
-    cmd.sendControl(CONTROL_UP | CONTROL_ROT_LEFT)
-    cmd.sendControl(0)
+    // PgUp and the left arrow together (seated, the left arrow is "turn left")
+    f.holdKeys(alice, ['up', 'turnLeft'])
+    f.advance(100)
+    f.releaseKeys(alice)
     f.settle(500)
     expect(f.linked()).toContainEqual({ num: 90018, str: 'left|up', id: alice.key })
     f.click(alice, 'Keys')
@@ -208,20 +207,29 @@ describe('LuaSitter2 [LS]commands: keys', () => {
   it('a held key repeats a few times per second; the seated left/right arrows count as left/right', async () => {
     const { f, alice } = await adjusting()
     f.click(alice, 'Keys')
-    const cmd = f.script('[LS]commands')
-    cmd.sendControl(CONTROL_ROT_LEFT)
-    f.settle(100)
-    const moves = () => f.linked().filter((m) => m.num === 90018).length
-    expect(moves()).toBe(1)
-    expect(f.linked().filter((m) => m.num === 90018).at(-1)!.str).toBe('left')
+    const moves = () => f.linked().filter((m) => m.num === 90018)
+    f.holdKeys(alice, ['turnLeft']) // the left arrow, held down
+    f.advance(100)
+    expect(moves()).toHaveLength(1)
+    f.advance(900)
+    // a press, then a repeat about every 0.3 s while it is held
+    expect(moves().length).toBeGreaterThanOrEqual(3)
+    expect(moves().length).toBeLessThanOrEqual(4)
+    expect(new Set(moves().map((m) => m.str))).toEqual(new Set(['left']))
+    f.releaseKeys(alice)
+    const held = moves().length
+    f.settle(1_000)
+    expect(moves()).toHaveLength(held) // let go: no more moves
+    // the seated avatar does not walk or turn: it stays in its seat, only its pose moved
+    expect(f.world.avatarByKey(alice.key)!.sittingOn).toBe(f.prims[0])
   })
 
   it('Shift+Left/Right (strafe) turn the pose; keys always move by the smallest step (0.01 m, 1°)', async () => {
     const { f, alice } = await adjusting()
     f.click(alice, 'Keys')
-    const cmd = f.script('[LS]commands')
-    cmd.sendControl(CONTROL_LEFT) // Shift+Left while seated
-    cmd.sendControl(0)
+    f.holdKeys(alice, ['left']) // Shift+Left while seated
+    f.advance(100)
+    f.releaseKeys(alice)
     f.settle(500)
     expect(f.linked().filter((m) => m.num === 90018).at(-1)!.str).toBe('turnleft')
     // [LS]sit: placement = [link, [PRIM_ROT_LOCAL, rot, PRIM_POS_LOCAL, pos]]
@@ -357,6 +365,11 @@ describe('LuaSitter2 [LS]commands: keys', () => {
     cmd.fire('control', { id: alice.key, level: CONTROL_FWD, edge: CONTROL_FWD }) // keys not taken yet
     f.say(alice, 1888, 'keys')
     cmd.fire('control', { id: bob.key, level: CONTROL_FWD, edge: CONTROL_FWD })
+    // Bob holding his own arrow keys reaches no script: the controls taken are Alice's
+    f.holdKeys(bob, ['forward'])
+    f.advance(500)
+    f.releaseKeys(bob)
+    f.settle(500)
     expect(moves(f)).toEqual([])
   })
 
@@ -563,5 +576,18 @@ POSE Sit2|anim2
     const before = f.script('[LS]sit').callsOf('llSetLinkPrimitiveParamsFast').length
     f.broadcast(90018, 'fwd', stranger.key)
     expect(f.script('[LS]sit').callsOf('llSetLinkPrimitiveParamsFast').length).toBe(before)
+  })
+})
+
+describe('LuaSitter2 [LS]commands with two sets in one linkset', () => {
+  it('a copy in each set\'s prim listens to that set\'s sitters: "next" plays the next pose of their own set', async () => {
+    const f = await twoSets({ set: ['[LS]commands'] })
+    const avs = ['Alice', 'Bob', 'Carol', 'Dan'].map((n) => f.avatar(n))
+    avs.forEach((av, i) => f.sit(av, i + 2))
+    const listeners = (link: number) => f.script('[LS]commands', link).listens.filter((l) => l.active).map((l) => l.key).sort()
+    expect(listeners(SET1)).toEqual([avs[0]!.key, avs[1]!.key])
+    expect(listeners(SET2)).toEqual([avs[2]!.key, avs[3]!.key])
+    for (const av of avs) f.say(av, 1888, 'next')
+    expect(avs.map((av) => f.playing(av))).toEqual([['a3'], ['a4'], ['b3'], ['b4']])
   })
 })

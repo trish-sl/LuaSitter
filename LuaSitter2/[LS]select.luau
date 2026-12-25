@@ -26,6 +26,8 @@
       could only show 11 seats plus [ADJUST]).
     - FIX: seat names over 24 bytes (llDialog's limit) made the whole seat menu
       fail; the button is shortened, the menu text keeps the full name.
+    - FIX: the swap (90030) goes to LINK_THIS, not LINK_SET, so with sit-script
+      sets in several prims only this prim's sitters swap.
     - Learns who sits from 90045 as well as 90070, so avatars seated when the
       notecard is saved (all scripts reset) still get the seat menu.
 ]]
@@ -53,69 +55,47 @@ local function K(s: string?): uuid
     return touuid(s or "") or NULL_KEY
 end
 
-local function int(v: any): number
-    if type(v) == "number" then
-        return if v >= 0 then math.floor(v) else math.ceil(v)
+local function int(s: string): number
+    local n = tonumber(string.match(s, "^%s*([-+]?%d+)")) or 0
+    if n == 0 and #s > 2 then -- "0x1F": hexadecimal
+        local sign, hex = string.match(s, "^%s*([-+]?)0[xX](%x+)")
+        if hex then
+            n = tonumber(hex, 16) or 0
+            return if sign == "-" then -n else n
+        end
     end
-    local s = tostring(v or "")
-    local sign, hex = string.match(s, "^%s*([-+]?)0[xX](%x+)")
-    if hex then
-        local n = tonumber(hex, 16) or 0
-        return if sign == "-" then -n else n
-    end
-    return tonumber(string.match(s, "^%s*([-+]?%d+)")) or 0
+    return n
 end
 
-local function L(t: {any}, i: number): string
-    if i < 0 then
-        i = #t + 1 + i
-    end
-    local v = t[i]
-    if v == nil then
-        return ""
-    end
-    return tostring(v)
+local function trim(s: string): string
+    return string.match(s, "^%s*(.*%S)") or ""
 end
 
 local function readNotecard(name: string, onLine: (string, number) -> (), onDone: (number) -> ())
     local lineNo = 1
     local query: uuid? = nil
     local handler: any = nil
-    local function finish()
-        if handler then
-            LLEvents:off("dataserver", handler)
-            handler = nil
-        end
-        onDone(lineNo - 1)
-    end
-    local function pump()
-        while true do
-            local data = ll.GetNotecardLineSync(name, lineNo)
-            if data == NAK then
-                query = ll.GetNotecardLine(name, lineNo)
-                return
-            elseif data == EOF then
-                finish()
+    -- data = line lineNo; goes on with the next lines until one is not cached by the
+    -- simulator (NAK): that one is asked for and comes as a dataserver event
+    local function read(data: string)
+        while data ~= NAK do
+            if data == EOF then
+                LLEvents:off("dataserver", handler)
+                onDone(lineNo - 1)
                 return
             end
             onLine(data, lineNo)
             lineNo += 1
+            data = ll.GetNotecardLineSync(name, lineNo)
         end
+        query = ll.GetNotecardLine(name, lineNo)
     end
     handler = LLEvents:on("dataserver", function(qid: uuid, data: string)
-        if qid ~= query then
-            return
+        if qid == query then
+            read(data)
         end
-        query = nil
-        if data == EOF then
-            finish()
-            return
-        end
-        onLine(data, lineNo)
-        lineNo += 1
-        pump()
     end)
-    pump()
+    read(ll.GetNotecardLineSync(name, lineNo))
 end
 
 --------------------------------------------------------------------------
@@ -156,7 +136,7 @@ local function get_notecards_signature(): string
     for n = 1, get_number_of_scripts() - 1 do
         local nc = own_notecard(n)
         if nc then
-            table.insert(sig, nc .. tostring(ll.GetInventoryKey(nc)))
+            sig[#sig + 1] = nc .. tostring(ll.GetInventoryKey(nc))
         end
     end
     return table.concat(sig, "|")
@@ -179,11 +159,11 @@ local function pageOf(items: {string}, fixed: {string}, page: number): ({string}
     page %= pages
     table.move(items, page * per + 1, math.min(page * per + per, #items), 1, out)
     while #out < per do
-        table.insert(out, " ")
+        out[#out + 1] = " "
     end
     table.move(fixed, 1, #fixed, #out + 1, out)
-    table.insert(out, PAGE_PREV)
-    table.insert(out, PAGE_NEXT)
+    out[#out + 1] = PAGE_PREV
+    out[#out + 1] = PAGE_NEXT
     return out, page
 end
 local menu_page: {[string]: number} = {} -- current page of the seat menu, per avatar
@@ -196,9 +176,9 @@ local function menu(av: string)
             local sk = SITTERS[i] or NULL
             local avname = ll.Key2Name(K(sk))
             if ((select_type == 0 and not SYNCS[i]) or select_type == 2) and avname ~= "" and av ~= sk then
-                table.insert(menu_buttons, "⊘" .. ll.GetSubString(ll.ReplaceSubString(avname, " Resident", " ", 0), 1, 12))
+                menu_buttons[#menu_buttons + 1] = "⊘" .. ll.GetSubString((string.gsub(avname, " Resident", " ")), 1, 12)
             else
-                table.insert(menu_buttons, LABELS[i] or BUTTONS[i])
+                menu_buttons[#menu_buttons + 1] = LABELS[i] or BUTTONS[i]
             end
         end
         if #menu_buttons + 1 > 12 then
@@ -206,16 +186,16 @@ local function menu(av: string)
             menu_buttons, menu_page[av] = pageOf(menu_buttons, { "[ADJUST]" }, menu_page[av] or 0)
         else
             while (#menu_buttons + 1) % 3 ~= 0 do
-                table.insert(menu_buttons, " ")
+                menu_buttons[#menu_buttons + 1] = " "
             end
-            table.insert(menu_buttons, "[ADJUST]")
+            menu_buttons[#menu_buttons + 1] = "[ADJUST]"
         end
         -- rows of three from the last: llDialog fills the dialog from the bottom
         local ordered = {}
         local n = #menu_buttons
         for _, r in { {n - 2, n}, {n - 5, n - 3}, {n - 8, n - 6}, {n - 11, n - 9} } do
             for i = math.max(r[1], 1), r[2] do
-                table.insert(ordered, menu_buttons[i])
+                ordered[#ordered + 1] = menu_buttons[i]
             end
         end
         ll.ListenControl(menu_handle, true)
@@ -233,12 +213,14 @@ LLEvents:on("listen", function(_chan: number, _name: string, uid: uuid, message:
             menu(id)
         elseif message == "[ADJUST]" or message == "[HELPER]" then
             ll.MessageLinked(LINK_SET, 90101, "X|" .. message .. "|" .. id, id)
-        elseif ll.GetSubString(message, 1, 1) == "⊘"
+        elseif string.sub(message, 1, #"⊘") == "⊘"
             or (button_index and select_type == 0 and not SYNCS[button_index] and SITTERS[button_index] ~= NULL and SITTERS[button_index] ~= id) then
             menu(id)
         elseif button_index then
             if av_index ~= button_index then
-                ll.MessageLinked(LINK_SET, 90030, tostring(av_index - 1), tostring(button_index - 1))
+                -- FIX: upstream sent the swap to LINK_SET, so with sit-script sets in several
+                -- prims every set swapped its sitters; 90030 is for this prim's sit scripts
+                ll.MessageLinked(LINK_THIS, 90030, tostring(av_index - 1), tostring(button_index - 1))
             else
                 -- upstream PR #158: own seat chosen, just show the menu again
                 ll.MessageLinked(LINK_SET, 90005, "", id)
@@ -251,12 +233,12 @@ LLEvents:on("listen", function(_chan: number, _name: string, uid: uuid, message:
 end)
 
 LLEvents:on("changed", function(change: number)
-    if bit32.band(change, CHANGED_INVENTORY) ~= 0 then
+    if bit32.btest(change, CHANGED_INVENTORY) then
         if get_notecards_signature() ~= notecards_signature or get_number_of_scripts() ~= #SITTERS then
             ll.ResetScript()
         end
     end
-    if bit32.band(change, CHANGED_LINK) ~= 0 then
+    if bit32.btest(change, CHANGED_LINK) then
         if ll.GetAgentSize(ll.GetLinkKey(ll.GetNumberOfPrims())) == ZERO_VECTOR then
             ll.ListenControl(menu_handle, false)
         end
@@ -319,26 +301,27 @@ end)
 local skip_sections: {[number]: boolean} = {}
 
 local function parse_line(data: string, only_sitter: number?)
-    local diamond = ll.SubStringIndex(data, "◆")
+    local diamond = string.find(data, "◆", 1, true)
     if diamond then
-        data = ll.GetSubString(data, diamond + 1, -1)
+        data = string.sub(data, diamond + #"◆")
     end
-    data = ll.StringTrim(data, STRING_TRIM)
+    data = trim(data)
     -- same quirk as upstream: with no space, the command loses its last character
-    local sp = ll.SubStringIndex(data, " ")
+    local sp = string.find(data, " ", 1, true)
     local command, rest
     if sp then
-        command = ll.GetSubString(data, 1, sp - 1)
-        rest = ll.GetSubString(data, sp + 1, -1)
+        command = string.sub(data, 1, sp - 1)
+        rest = string.sub(data, sp + 1)
     else
-        command = ll.GetSubString(data, 1, -2)
+        command = string.sub(data, 1, -2)
         rest = data
     end
-    local parts = ll.ParseString2List(rest, { " | ", " |", "| ", "|" }, {})
-    local part0 = L(parts, 1)
+    -- the first two fields that are not empty
+    rest = (string.gsub(rest, " ?| ?", "|"))
+    local part0 = string.match(rest, "[^|]+") or ""
     if command == "TEXT" then
         if only_sitter == nil then
-            CUSTOM_TEXT = ll.ReplaceSubString(part0, "\\n", "\n", 0) .. "\n"
+            CUSTOM_TEXT = (string.gsub(part0, "\\n", "\n")) .. "\n"
         end
     elseif command == "SITTER" then
         local section = int(part0)
@@ -347,7 +330,7 @@ local function parse_line(data: string, only_sitter: number?)
             return
         end
         reading_notecard_section = section
-        local button_text = L(parts, 2)
+        local button_text = string.match(rest, "^|*[^|]+|+([^|]+)") or ""
         if section >= 0 and section < #SITTERS then
             if button_text ~= "" and table.find(BUTTONS, button_text) == nil then
                 BUTTONS[section + 1] = button_text
@@ -364,7 +347,9 @@ local function parse_line(data: string, only_sitter: number?)
         local s = reading_notecard_section
         if s >= 0 and s < #SITTERS then
             if BUTTONS[s + 1] == "Sitter " .. s then
-                part0 = ll.GetSubString(part0, 1, 23)
+                if #part0 > 23 then
+                    part0 = ll.GetSubString(part0, 1, 23)
+                end
                 if table.find(BUTTONS, part0) == nil then
                     BUTTONS[s + 1] = part0
                 end
@@ -383,16 +368,16 @@ do -- start
     ll.ListenControl(menu_handle, false)
     local count = get_number_of_scripts()
     for i = 0, count - 1 do
-        table.insert(SITTERS, NULL)
-        table.insert(SYNCS, false)
-        table.insert(BUTTONS, "Sitter " .. i)
+        SITTERS[#SITTERS + 1] = NULL
+        SYNCS[#SYNCS + 1] = false
+        BUTTONS[#BUTTONS + 1] = "Sitter " .. i
     end
     -- per-sitter notecards (PR #151)
     local own: {number} = {}
     for n = 1, count - 1 do
         if own_notecard(n) then
             skip_sections[n] = true
-            table.insert(own, n)
+            own[#own + 1] = n
         end
     end
     notecards_signature = get_notecards_signature()

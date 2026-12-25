@@ -61,6 +61,8 @@
       modules, so the check (6.5 KB below the SLua memory limit) accounts for the
       props and sequences loaded too, and leaves room for them to keep working.
     - Module-specific changes are listed above each module.
+    - FIX: FAVS: names over 24 bytes are shortened on the button; with sit-script sets
+      in several prims each set keeps its own sitters.
 ]]
 
 local version = "3.0-lua1"
@@ -81,12 +83,15 @@ end
 
 -- LSL (integer) cast of a string
 local function int(s: string): number
-    local sign, hex = string.match(s, "^%s*([-+]?)0[xX](%x+)")
-    if hex then
-        local n = tonumber(hex, 16) or 0
-        return if sign == "-" then -n else n
+    local n = tonumber(string.match(s, "^%s*([-+]?%d+)")) or 0
+    if n == 0 and #s > 2 then -- "0x1F": hexadecimal
+        local sign, hex = string.match(s, "^%s*([-+]?)0[xX](%x+)")
+        if hex then
+            n = tonumber(hex, 16) or 0
+            return if sign == "-" then -n else n
+        end
     end
-    return tonumber(string.match(s, "^%s*([-+]?%d+)")) or 0
+    return n
 end
 
 -- LSL (float) cast of a string
@@ -168,21 +173,19 @@ local function L(t: {string}, i: number): string
     return t[i] or ""
 end
 
+local function trim(s: string): string
+    return string.match(s, "^%s*(.*%S)") or ""
+end
+
 local function startsWith(s: string, p: string): boolean
     return string.sub(s, 1, #p) == p
 end
 
-local function split(s: string, sep: string): {string}
-    return ll.ParseStringKeepNulls(s, {sep}, {})
-end
-
 local function orderButtons(b: {string}): {string}
+    -- rows of 3 from the end (the last 12 buttons at most), top row first
     local out = {}
-    -- rows of 3 from the end of b, bottom row first; at most 12 buttons
-    for last = #b, math.max(#b - 9, 1), -3 do
-        for i = math.max(last - 2, 1), last do
-            table.insert(out, b[i])
-        end
+    for last = #b, #b - 9, -3 do
+        table.move(b, math.max(last - 2, 1), last, #out + 1, out)
     end
     return out
 end
@@ -195,41 +198,27 @@ local function readNotecard(name: string, onLine: (string, number) -> (), onDone
     local lineNo = 1
     local query: uuid? = nil
     local handler: any = nil
-    local function finish()
-        if handler then
-            LLEvents:off("dataserver", handler)
-            handler = nil
-        end
-        onDone(lineNo - 1)
-    end
-    local function pump()
-        while true do
-            local data = ll.GetNotecardLineSync(name, lineNo)
-            if data == NAK then
-                query = ll.GetNotecardLine(name, lineNo)
-                return
-            elseif data == EOF then
-                finish()
+    -- data = line lineNo; goes on with the next lines until one is not cached by the
+    -- simulator (NAK): that one is asked for and comes as a dataserver event
+    local function read(data: string)
+        while data ~= NAK do
+            if data == EOF then
+                LLEvents:off("dataserver", handler)
+                onDone(lineNo - 1)
                 return
             end
             onLine(data, lineNo)
             lineNo += 1
+            data = ll.GetNotecardLineSync(name, lineNo)
         end
+        query = ll.GetNotecardLine(name, lineNo)
     end
     handler = LLEvents:on("dataserver", function(qid: uuid, data: string)
-        if qid ~= query then
-            return
+        if qid == query then
+            read(data)
         end
-        query = nil
-        if data == EOF then
-            finish()
-            return
-        end
-        onLine(data, lineNo)
-        lineNo += 1
-        pump()
     end)
-    pump()
+    read(ll.GetNotecardLineSync(name, lineNo))
 end
 
 local function Out(out: string)
@@ -321,7 +310,7 @@ do
 
     -- LSL element(text, x): x is 0-based
     local function element(text: string, x: number): string
-        return L(split(text, "|"), x + 1)
+        return L(string.split(text, "|"), x + 1)
     end
 
     type Prop = {
@@ -406,7 +395,7 @@ do
     local function get_number_of_scripts(): number
         local base = main_script() or "[LS]sit"
         local i = 1
-        while ll.GetInventoryType(base .. " " .. tostring(i)) == INVENTORY_SCRIPT do
+        while ll.GetInventoryType(base .. " " .. i) == INVENTORY_SCRIPT do
             i += 1
         end
         return i
@@ -422,7 +411,7 @@ do
             return
         end
         if s >= #list then
-            table.insert(list, v)
+            list[#list + 1] = v
         else
             list[s + 1] = v
         end
@@ -433,7 +422,7 @@ do
             return
         end
         while #SITTERS < s do
-            table.insert(SITTERS, NULL)
+            SITTERS[#SITTERS + 1] = NULL
         end
         SITTERS[s + 1] = v
     end
@@ -507,12 +496,12 @@ do
             end
             local ptype = p.ptype
             if ptype == 0 or ptype == 3 then
-                if bit32.band(perms, PERM_COPY) == 0 then
+                if not bit32.btest(perms, PERM_COPY) then
                     ll.Say(0, "Can't rez '" .. object .. "'. Props and their content must be COPY-OK" .. nextText)
                     return
                 end
             elseif ptype > 0 then
-                if bit32.band(perms, PERM_COPY) == 0 or bit32.band(perms, PERM_TRANSFER) == 0 then
+                if not bit32.btest(perms, PERM_COPY) or not bit32.btest(perms, PERM_TRANSFER) then
                     ll.Say(0, "Can't rez '" .. object .. "'. Attachment props and their content must be COPY-TRANSFER" .. nextText)
                     return
                 end
@@ -560,20 +549,24 @@ do
         end
     end
 
-    local function remove_props_by_sitter(sitter: string, remove_type3: boolean)
-        local text = {}
-        local prefix = sitter .. "|"
+    -- marks the props of a trigger ("<sitter>|<pose>"; whole = false: of every trigger that
+    -- starts with it) as removed, and gives their ids as "|id|id..." ("" = none)
+    local function takeOut(trigger: string, whole: boolean, remove_type3: boolean): string
+        local ids = ""
         for i, p in props do
-            if startsWith(p.trigger, prefix) then
-                if p.ptype ~= 3 or remove_type3 then
-                    table.insert(text, tostring(i - 1))
-                    removed[i - 1] = true
-                end
+            if (p.trigger == trigger or not whole and startsWith(p.trigger, trigger))
+                and (p.ptype ~= 3 or remove_type3) then
+                ids ..= "|" .. i - 1
+                removed[i - 1] = true
             end
         end
-        if #text > 0 then
-            local command = if main_script() == nil then "REM_WORLD" else "REM_INDEX"
-            send_command(command .. "|" .. table.concat(text, "|"))
+        return ids
+    end
+
+    local function remove_props_by_sitter(sitter: string, remove_type3: boolean)
+        local ids = takeOut(sitter .. "|", false, remove_type3)
+        if ids ~= "" then
+            send_command((if main_script() == nil then "REM_WORLD" else "REM_INDEX") .. ids)
         end
     end
 
@@ -582,32 +575,23 @@ do
     end
 
     local function remove_sitter_props_by_pose(sitter_pose: string, remove_type3: boolean)
-        local text = {}
-        for i, p in props do
-            if p.trigger == sitter_pose then
-                if p.ptype ~= 3 or remove_type3 then
-                    table.insert(text, tostring(i - 1))
-                    removed[i - 1] = true
-                end
-            end
-        end
-        if #text > 0 then
-            send_command("REM_INDEX|" .. table.concat(text, "|"))
+        local ids = takeOut(sitter_pose, true, remove_type3)
+        if ids ~= "" then
+            send_command("REM_INDEX" .. ids)
         end
     end
 
     -- gp is the 1-based index in sequential_prop_groups
     local function remove_props_by_group(gp: number?)
         local group = if gp then sequential_prop_groups[gp] or "" else ""
-        local ids = {}
+        local text = ""
         for i, p in props do
             if p.group == group then
-                table.insert(ids, tostring(i - 1))
+                text ..= "|" .. i - 1
                 removed[i - 1] = true
             end
         end
-        if #ids > 0 then
-            local text = "|" .. table.concat(ids, "|")
+        if text ~= "" then
             if main_script() then
                 -- with a sit script: send the command to all sitters
                 send_command("REM_INDEX" .. text)
@@ -661,9 +645,9 @@ do
 
     local function queueDump(lines: {string}, msg: string)
         for _, line in lines do
-            table.insert(dumpQueue, { n = 90022, msg = line, id = "" })
+            dumpQueue[#dumpQueue + 1] = { n = 90022, msg = line, id = "" }
         end
-        table.insert(dumpQueue, { n = 90021, msg = msg, id = SCRIPT }) -- notify finished dumping
+        dumpQueue[#dumpQueue + 1] = { n = 90021, msg = msg, id = SCRIPT } -- notify finished dumping
         if dumpTimer == nil then
             flushDumpEnds()
             if #dumpQueue > 0 then
@@ -677,15 +661,15 @@ do
         SITTER_POSES = {}
         swapping = {}
         for _ = 1, get_number_of_scripts() do
-            table.insert(SITTERS, NULL)
-            table.insert(SITTER_POSES, "")
+            SITTERS[#SITTERS + 1] = NULL
+            SITTER_POSES[#SITTER_POSES + 1] = ""
         end
     end
 
     local function addProp(p: Prop)
-        table.insert(props, p)
+        props[#props + 1] = p
         if table.find(sequential_prop_groups, p.group) == nil then
-            table.insert(sequential_prop_groups, p.group)
+            sequential_prop_groups[#sequential_prop_groups + 1] = p.group
         end
     end
 
@@ -698,7 +682,7 @@ do
         return false
     end
 
-    table.insert(resetHooks, remove_all_props)
+    resetHooks[#resetHooks + 1] = remove_all_props
 
     -- link messages handled by this module (checked before ll.GetLinkNumber)
     local HANDLED = {
@@ -711,7 +695,7 @@ do
             return
         end
         if n == 90045 then -- play pose
-            local data = split(msg, "|")
+            local data = string.split(msg, "|")
             local sitter = int(L(data, 1))
             if not validSitter(sitter) then
                 return
@@ -728,7 +712,7 @@ do
             end
             if id == getSitter(sitter) then
                 remove_sitter_props_by_pose(SITTER_POSES[sitter + 1] or "", false)
-                local given_posename = tostring(sitter) .. "|" .. L(data, 2)
+                local given_posename = sitter .. "|" .. L(data, 2)
                 listSet(SITTER_POSES, sitter, given_posename)
                 remove_sitter_props_by_pose_group(given_posename)
                 rez_props_by_trigger(given_posename)
@@ -736,7 +720,7 @@ do
             return
         end
         if n == 90200 or n == 90220 then -- rez or clear prop with/without sending menu back
-            local ids = split(id, "|")
+            local ids = string.split(id, "|")
             local sitting_av_or_sitter = L(ids, #ids)
             local hasMain = main_script() ~= nil
             if not hasMain then
@@ -748,7 +732,7 @@ do
             local flag = false
             if not remprop then
                 for i = 0, #SITTERS - 1 do
-                    if hasTrigger(tostring(i) .. "|" .. msg) then
+                    if hasTrigger(i .. "|" .. msg) then
                         flag = true
                         break
                     end
@@ -783,8 +767,7 @@ do
             return
         end
         if n == 90101 then -- menu choice
-            local data = ll.ParseString2List(msg, {"|"}, {})
-            if L(data, 2) == "[SAVE]" and #props > 0 then
+            if #props > 0 and string.match(msg, "^|*[^|]+|+([^|]+)") == "[SAVE]" then
                 ll.RegionSay(comm_channel, "PROPSEARCH")
             end
             return
@@ -815,6 +798,10 @@ do
             return
         end
         if n == 90171 or n == 90173 then -- [LS]adjuster/[LS]menu add PROP line
+            if #props >= 100 then -- (as for notecard lines: a prop id has two digits)
+                Out("Max props is 100, could not add prop!")
+                return
+            end
             local sitter: number
             local trigger: string
             if n == 90171 then -- [LS]adjuster?
@@ -829,7 +816,7 @@ do
                 trigger = trigger,
                 ptype = 0,
                 object = id,
-                group = tostring(sitter) .. "|G1",
+                group = sitter .. "|G1",
                 pos = vector(0, 0, 1),
                 rot = ZERO_VECTOR,
                 point = "",
@@ -837,7 +824,7 @@ do
             rez_prop(#props - 1)
             local text = "PROP added: '" .. id .. "' to '" .. element(SITTER_POSES[sitter + 1] or "", 1) .. "'"
             if #SITTERS > 1 then
-                text ..= " for SITTER " .. tostring(sitter)
+                text ..= " for SITTER " .. sitter
             end
             ll.Say(0, text)
             ll.Say(0, "Position your prop and click [SAVE].")
@@ -848,14 +835,9 @@ do
             local prefix = msg .. "|"
             for _, p in props do
                 if startsWith(p.trigger, prefix) then
-                    table.insert(lines, "PROP" .. ptypeSuffix(p.ptype) .. " " .. table.concat({
-                        element(p.trigger, 1),
-                        p.object,
-                        element(p.group, 1),
-                        fmtVec(p.pos, 6), -- (as upstream's llList2String of its lists)
-                        fmtVec(p.rot, 6),
-                        p.point,
-                    }, "|"))
+                    lines[#lines + 1] = "PROP" .. ptypeSuffix(p.ptype) .. " " .. element(p.trigger, 1) .. "|" .. p.object
+                        .. "|" .. element(p.group, 1) .. "|" .. fmtVec(p.pos, 6) -- (as upstream's llList2String of its lists)
+                        .. "|" .. fmtVec(p.rot, 6) .. "|" .. p.point
                 end
             end
             queueDump(lines, msg)
@@ -864,7 +846,7 @@ do
     end)
 
     LLEvents:on("changed", function(change: number)
-        if bit32.band(change, CHANGED_INVENTORY) ~= 0 then
+        if bit32.btest(change, CHANGED_INVENTORY) then
             if posCardSig() ~= notecard_key then
                 resetAll() -- sends REM_ALL first (reset hook)
                 return
@@ -872,7 +854,7 @@ do
                 init_sitters()
             end
         end
-        if bit32.band(change, CHANGED_LINK) ~= 0 then
+        if bit32.btest(change, CHANGED_LINK) then
             if ll.GetAgentSize(ll.GetLinkKey(ll.GetNumberOfPrims())) == ZERO_VECTOR then
                 HAVENTNAGGED = true
                 if main_script() then
@@ -891,7 +873,7 @@ do
         if channel ~= comm_channel or listen_handle == 0 then
             return
         end
-        local data = split(message, "|")
+        local data = string.split(message, "|")
         local cmd = L(data, 1)
         -- FIX: upstream accepted these from any object on the channel (one of 9000):
         -- another owner's object could move a prop's saved position or send fake
@@ -938,7 +920,7 @@ do
                 -- FIX: a prop whose script started after it was removed (its sitter
                 -- stood or the pose changed meanwhile) did not hear the removal and
                 -- stayed rezzed for good. Tell that prop again.
-                ll.RegionSayTo(id, comm_channel, "REM_INDEX|" .. tostring(prop_index))
+                ll.RegionSayTo(id, comm_channel, "REM_INDEX|" .. prop_index)
                 return
             end
             if cmd == "REZ" and p ~= nil then
@@ -955,10 +937,10 @@ do
                             local curTime = ll.GetObjectDetails(cur, {OBJECT_REZ_TIME})[1]
                             if curTime ~= nil then
                                 if d[2] < curTime then
-                                    ll.RegionSayTo(id, comm_channel, "REM_INDEX|" .. tostring(prop_index))
+                                    ll.RegionSayTo(id, comm_channel, "REM_INDEX|" .. prop_index)
                                     return
                                 end
-                                ll.RegionSayTo(cur, comm_channel, "REM_INDEX|" .. tostring(prop_index))
+                                ll.RegionSayTo(cur, comm_channel, "REM_INDEX|" .. prop_index)
                             end
                         end
                         current[prop_index] = id
@@ -972,13 +954,8 @@ do
                 ll.Say(comm_channel, "ATTACHTO|" .. sitter_key .. "|" .. tostring(id))
             end
             -- send prop event notification
-            ll.MessageLinked(LINK_SET, 90500, table.concat({
-                cmd,
-                trigger,
-                if p then p.object else "",
-                if p then element(p.group, 1) else "",
-                tostring(id),
-            }, "|"), sitter_key)
+            ll.MessageLinked(LINK_SET, 90500, cmd .. "|" .. trigger .. "|"
+                .. (if p then p.object .. "|" .. element(p.group, 1) else "|") .. "|" .. tostring(id), sitter_key)
             return
         end
         if cmd == "NAG" and HAVENTNAGGED and ll.GetAttached() == 0 then
@@ -988,22 +965,22 @@ do
     end)
 
     local function parseLine(data: string)
-        local diamond = ll.SubStringIndex(data, "◆")
+        local diamond = string.find(data, "◆", 1, true)
         if diamond then
-            data = ll.GetSubString(data, diamond + 1, 99999)
+            data = string.sub(data, diamond + #"◆")
         end
-        data = ll.StringTrim(data, STRING_TRIM)
+        data = trim(data)
         local command: string
         local rest: string
-        local sp = ll.SubStringIndex(data, " ")
+        local sp = string.find(data, " ", 1, true)
         if sp then
-            command = ll.GetSubString(data, 1, sp - 1)
-            rest = ll.GetSubString(data, sp + 1, 99999)
+            command = string.sub(data, 1, sp - 1)
+            rest = string.sub(data, sp + 1)
         else
-            command = ll.GetSubString(data, 1, -2) -- upstream quirk: with no space, the last character is dropped
+            command = string.sub(data, 1, -2) -- upstream quirk: with no space, the last character is dropped
             rest = data
         end
-        local parts = ll.ParseStringKeepNulls(rest, {" | ", " |", "| ", "|"}, {})
+        local parts = string.split((string.gsub(rest, " ?| ?", "|")), "|")
         return command, parts
     end
 
@@ -1020,10 +997,10 @@ do
                 Out("Max props is 100, could not add prop!")
             else
                 addProp({
-                    trigger = tostring(notecard_section) .. "|" .. L(parts, 1),
+                    trigger = notecard_section .. "|" .. L(parts, 1),
                     ptype = PROP_TYPES[command] or 0,
                     object = L(parts, 2),
-                    group = tostring(notecard_section) .. "|" .. L(parts, 3),
+                    group = notecard_section .. "|" .. L(parts, 3),
                     pos = vec(L(parts, 4)),
                     rot = vec(L(parts, 5)),
                     point = L(parts, 6),
@@ -1042,7 +1019,7 @@ do
     if ll.GetInventoryType(notecard_name) == INVENTORY_NOTECARD then
         readNotecard(notecard_name, onNotecardLine, function(_total: number)
             if #props > 0 then
-                Out(tostring(#props) .. " Props Ready, Mem=" .. freeMem())
+                Out(#props .. " Props Ready, Mem=" .. freeMem())
             end
         end)
     end
@@ -1109,7 +1086,7 @@ do
     local function notecardFingerprint(): string
         local fp = {}
         for _, name in notecard_names do
-            table.insert(fp, tostring(ll.GetInventoryKey(name)))
+            fp[#fp + 1] = tostring(ll.GetInventoryKey(name))
         end
         return table.concat(fp, "|")
     end
@@ -1129,7 +1106,7 @@ do
 
     local function get_number_of_scripts(): number
         local i = 1
-        while ll.GetInventoryType(main_script .. " " .. tostring(i)) == INVENTORY_SCRIPT do
+        while ll.GetInventoryType(main_script .. " " .. i) == INVENTORY_SCRIPT do
             i += 1
         end
         return i
@@ -1148,11 +1125,11 @@ do
         -- FIX: upstream replaced "/1" before "/10", so with 11 or more sitters "/10"
         -- became sitter 1's name followed by "0". Replace from the highest number down.
         for i = #SITTERS, 1, -1 do
-            local sitter_name = L(ll.ParseString2List(ll.Key2Name(K(SITTERS[i])), { " " }, {}), 1)
+            local sitter_name = string.match(ll.Key2Name(K(SITTERS[i])), "[^ ]+") or ""
             if sitter_name == "" then
                 sitter_name = "nobody"
             end
-            say = ll.ReplaceSubString(say, "/" .. tostring(i - 1), sitter_name, 0)
+            say = table.concat(string.split(say, "/" .. (i - 1)), sitter_name)
         end
         return say
     end
@@ -1211,7 +1188,7 @@ do
                 ll.Whisper(0, parse_text(data))
             elseif command == "SOUND" then
                 if playsounds then
-                    local data_list = split(data, "|")
+                    local data_list = string.split(data, "|")
                     local sound = L(data_list, 1)
                     local volume = num(L(data_list, 2))
                     ll.PlaySound(sound, volume)
@@ -1239,7 +1216,7 @@ do
                             if next_command == "WAIT" then
                                 break
                             elseif next_command == "SOUND" then
-                                local sound = L(split(L(current.datas, q), "|"), 1)
+                                local sound = L(string.split(L(current.datas, q), "|"), 1)
                                 DEBUGSay(2, "Preloading sound " .. sound)
                                 ll.PreloadSound(sound)
                                 break
@@ -1254,7 +1231,7 @@ do
                 local index = table.find(actions, "LOOP")
                 if index then
                     SEQUENCE_POINTER = index
-                    DEBUGSay(2, "Looping back to line " .. tostring(SEQUENCE_POINTER - 1) .. " of sequence")
+                    DEBUGSay(2, "Looping back to line " .. (SEQUENCE_POINTER - 1) .. " of sequence")
                     if sequence_running then
                         setTimer(0.1)
                     end
@@ -1354,7 +1331,7 @@ do
             end
         elseif n == SEQUENCE_LINKNUMBER then
             stop_sequence(true)
-            local data = split(id, "|")
+            local data = string.split(id, "|")
             CONTROLLER = L(data, 1)
             CONTROLLED = L(data, #data)
             local seq = findSequence(msg)
@@ -1408,7 +1385,7 @@ do
     -- Always registered (cheap): detects the settings notecard being added,
     -- changed or removed, and sit script count changes once loaded.
     LLEvents:on("changed", function(change: number)
-        if bit32.band(change, CHANGED_INVENTORY) ~= 0 then
+        if bit32.btest(change, CHANGED_INVENTORY) then
             if notecardFingerprint() ~= notecard_fp
                 or (ready and get_number_of_scripts() ~= #SITTERS) then
                 resetAll()
@@ -1422,22 +1399,22 @@ do
     local notecard_name = pickNotecard()
     if notecard_name then
         readNotecard(notecard_name, function(data: string, _n: number)
-            local datalist = ll.ParseString2List(data, { " " }, {})
-            local command = L(datalist, 1)
-            data = ll.StringTrim(table.concat(datalist, " ", 2), STRING_TRIM)
+            -- (several spaces count as one, as upstream)
+            local command, rest = string.match((string.gsub(data, " +", " ")), "^ ?([^ ]*)(.*)$")
+            data = trim(rest)
             if command == "DEBUG" then
                 DEBUG = int(data)
             elseif command == "SEQUENCE" then
                 if current.name ~= "" then
-                    table.insert(SEQUENCES, current)
+                    SEQUENCES[#SEQUENCES + 1] = current
                 end
                 current = { name = data, actions = {}, datas = {} }
             elseif VALID[command] then
-                table.insert(current.actions, command)
-                table.insert(current.datas, data)
+                current.actions[#current.actions + 1] = command
+                current.datas[#current.datas + 1] = data
             end
         end, function(_total: number)
-            table.insert(SEQUENCES, current)
+            SEQUENCES[#SEQUENCES + 1] = current
             -- "state running"
             current = { name = "", actions = {}, datas = {} }
             for i = 1, get_number_of_scripts() do
@@ -1449,7 +1426,7 @@ do
             LLEvents:on("on_rez", function(_start: number)
                 playsounds = true
             end)
-            Out(tostring(#SEQUENCES) .. " Sequences Ready, Mem=" .. freeMem())
+            Out(#SEQUENCES .. " Sequences Ready, Mem=" .. freeMem())
         end)
     end
 end
@@ -1482,8 +1459,8 @@ do
 
     local function pad(n: number)
         while #Sitters < n + 1 do
-            table.insert(Sitters, "")
-            table.insert(Poses, "")
+            Sitters[#Sitters + 1] = ""
+            Poses[#Poses + 1] = ""
         end
     end
 
@@ -1493,35 +1470,72 @@ do
         return if i then i - 1 else nil
     end
 
+    -- FIX: a favourite over 24 bytes (llDialog's limit) made the whole menu fail (upstream
+    -- too): the button is shortened; Shown = button -> pose name, for the dialog on screen
+    local Shown: {[string]: string} = {}
+    local function addButton(btns: {string}, pose: string)
+        local label, k = pose, 1
+        while #label > 24 or Shown[label] do
+            local n = if k == 1 then 24 else 24 - #tostring(k)
+            while bit32.band(string.byte(pose, n + 1) or 0, 0xC0) == 0x80 do
+                n -= 1 -- don't cut inside a UTF-8 character
+            end
+            label = string.sub(pose, 1, n) .. (if k == 1 then "" else k)
+            k += 1
+        end
+        Shown[label] = pose
+        btns[#btns + 1] = label
+    end
+
     local function dlg(): {string}
         local btns = {}
+        Shown = {}
         if #List > 11 then
             for i = Page + 1, math.min(Page + 9, #List) do
-                table.insert(btns, List[i])
+                addButton(btns, List[i])
             end
-            table.insert(btns, "[BACK]")
-            table.insert(btns, "[<<]")
-            table.insert(btns, "[>>]")
+            btns[#btns + 1] = "[BACK]"
+            btns[#btns + 1] = "[<<]"
+            btns[#btns + 1] = "[>>]"
         else
-            btns = table.clone(List)
-            table.insert(btns, "[BACK]")
+            for _, pose in List do
+                addButton(btns, pose)
+            end
+            btns[#btns + 1] = "[BACK]"
         end
         return orderButtons(btns)
     end
 
-    LLEvents:on("link_message", function(_l: number, n: number, s: string, k: string)
+    LLEvents:on("link_message", function(sender: number, n: number, s: string, k: string)
         -- every message handled here is in 90030..90403
         if n < 90030 or n > 90403 then
             return
         end
-        if n == 90060 then -- sit
+        -- FIX: with sit-script sets in several prims, the sitters of every set shared one list
+        -- (upstream too). Seat messages count from this prim only; the buttons (90401..90403)
+        -- from any prim, for a sitter of this one.
+        if sender ~= ll.GetLinkNumber() and (n < 90401 or not findSitter(k)) then
+            return
+        end
+        if n == 90060 or n == 90065 or n == 90045 or n == 90070 then
             local seat = int(s)
             if not validSitter(seat) then
                 return
             end
             pad(seat)
-            Sitters[seat + 1] = k
-            Poses[seat + 1] = ""
+            if n == 90060 or n == 90065 then -- sit, unsit
+                Sitters[seat + 1] = if n == 90060 then k else ""
+                Poses[seat + 1] = ""
+                return
+            end
+            if n == 90045 then -- pose playing: remember it for each sitter
+                Poses[seat + 1] = L(string.split(s, "|"), 2)
+            end
+            -- permissions granted (90070), or the id of a 90045: after a script reset no
+            -- 90060 is resent, so (re)learn who sits there
+            if isKey(k) then
+                Sitters[seat + 1] = k
+            end
             return
         end
 
@@ -1534,40 +1548,6 @@ do
             Sitters[a + 1], Sitters[b + 1] = Sitters[b + 1], Sitters[a + 1]
             Poses[a + 1] = ""
             Poses[b + 1] = ""
-            return
-        end
-
-        if n == 90065 then -- unsit
-            local seat = int(s)
-            if not validSitter(seat) then
-                return
-            end
-            pad(seat)
-            Sitters[seat + 1] = ""
-            Poses[seat + 1] = ""
-            return
-        end
-
-        if n == 90045 then -- pose playing: remember it for each sitter
-            local seat = int(s)
-            if not validSitter(seat) then
-                return
-            end
-            pad(seat)
-            Poses[seat + 1] = L(ll.ParseStringKeepNulls(s, { "|" }, {}), 2)
-            -- also (re)learn who sits there: after a script reset no 90060 is resent
-            if isKey(k) then
-                Sitters[seat + 1] = k
-            end
-            return
-        end
-
-        if n == 90070 then -- permissions granted: sitter <s> is avatar <k>
-            local seat = int(s)
-            if validSitter(seat) and isKey(k) then
-                pad(seat)
-                Sitters[seat + 1] = k
-            end
             return
         end
 
@@ -1596,7 +1576,7 @@ do
                 ll.RegionSayTo(K(k), 0, "This pose is already in the favs for this seat")
                 return
             end
-            table.insert(favs, pose)
+            favs[#favs + 1] = pose
             ll.RegionSayTo(K(k), 0, pose .. " added to favs")
             return
         end
@@ -1667,8 +1647,9 @@ do
                 Page = 0
             end
         end
-        if table.find(List, s) then
-            ll.MessageLinked(LINK_THIS, 90008, s, k)
+        local pose = Shown[s] or (if table.find(List, s) then s else nil) -- (or an older page)
+        if pose then
+            ll.MessageLinked(LINK_THIS, 90008, pose, k)
         end
         ll.Dialog(id, "Your favs for this seat:", dlg(), CDialog)
     end)

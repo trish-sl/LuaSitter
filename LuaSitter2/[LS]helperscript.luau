@@ -39,17 +39,16 @@ local function isKey(s: string?): boolean
     return s ~= nil and s ~= "" and s ~= NULL and touuid(s) ~= nil
 end
 
-local function int(v: any): number
-    if type(v) == "number" then
-        return if v >= 0 then math.floor(v) else math.ceil(v)
+local function int(s: string): number
+    local n = tonumber(string.match(s, "^%s*([-+]?%d+)")) or 0
+    if n == 0 and #s > 2 then -- "0x1F": hexadecimal
+        local sign, hex = string.match(s, "^%s*([-+]?)0[xX](%x+)")
+        if hex then
+            n = tonumber(hex, 16) or 0
+            return if sign == "-" then -n else n
+        end
     end
-    local s = tostring(v or "")
-    local sign, hex = string.match(s, "^%s*([-+]?)0[xX](%x+)")
-    if hex then
-        local n = tonumber(hex, 16) or 0
-        return if sign == "-" then -n else n
-    end
-    return tonumber(string.match(s, "^%s*([-+]?%d+)")) or 0
+    return n
 end
 
 -- Reads a vector as LSL's (vector) cast does (like sscanf "<%f,%f,%f"): each number as far
@@ -82,15 +81,8 @@ local function rot(s: any): quaternion
     return torotation(tostring(s or "")) or ZERO_ROTATION
 end
 
-local function L(t: {any}, i: number): string
-    if i < 0 then
-        i = #t + 1 + i
-    end
-    local v = t[i]
-    if v == nil then
-        return ""
-    end
-    return tostring(v)
+local function L(t: {string}, i: number): string
+    return t[i] or ""
 end
 
 -- LSL's (string)float as Second Life (Mono) writes it: the float rounded half up to 7
@@ -155,7 +147,7 @@ end
 
 local function stop_all_anims()
     if isKey(tostring(ll.AvatarOnSitTarget())) then
-        if bit32.band(ll.GetPermissions(), PERMISSION_TRIGGER_ANIMATION) ~= 0 then
+        if bit32.btest(ll.GetPermissions(), PERMISSION_TRIGGER_ANIMATION) then
             if ll.GetAgentSize(ll.GetPermissionsKey()) ~= ZERO_VECTOR then
                 for _, anim in ll.GetAnimationList(ll.GetPermissionsKey()) do
                     ll.StopAnimation(anim)
@@ -225,7 +217,7 @@ LLEvents:on("on_rez", function(start: number)
             helper_index = 0
             sitter_number = 0
         end
-        comm_channel = int(start / 1000) * 1000
+        comm_channel = start - math.fmod(start, 1000)
         ll.Listen(5, "", NULL_KEY, "")
         ll.Listen(comm_channel, "", NULL_KEY, "")
         setup()
@@ -294,7 +286,7 @@ LLEvents:on("listen", function(chan: number, _name: string, id: uuid, msg: strin
 end)
 
 LLEvents:on("changed", function(change: number)
-    if bit32.band(change, CHANGED_LINK) ~= 0 then
+    if bit32.btest(change, CHANGED_LINK) then
         local av = tostring(ll.AvatarOnSitTarget())
         if OLD_HELPER_METHOD ~= 0 then
             if isKey(av) then
@@ -319,7 +311,7 @@ LLEvents:on("touch_start", function(events: {DetectedEvent})
 end)
 
 LLEvents:on("run_time_permissions", function(perm: number)
-    if bit32.band(perm, PERMISSION_TRIGGER_ANIMATION) ~= 0 then
+    if bit32.btest(perm, PERMISSION_TRIGGER_ANIMATION) then
         ll.StopAnimation("sit")
     end
 end)
@@ -342,7 +334,7 @@ else
         PRIM_FULLBRIGHT, ALL_SIDES, true,
     })
 end
-if bit32.band(ll.GetObjectPermMask(MASK_EVERYONE), PERM_MOVE) == 0 and ll.GetOwner() == ll.GetInventoryCreator(ll.GetScriptName()) then
+if not bit32.btest(ll.GetObjectPermMask(MASK_EVERYONE), PERM_MOVE) and ll.GetOwner() == ll.GetInventoryCreator(ll.GetScriptName()) then
     print("WARNING! The helper should be set to 'Anyone Can Move'")
 end
 ll.SitTarget(vector(0, 0, -0.35), ZERO_ROTATION)

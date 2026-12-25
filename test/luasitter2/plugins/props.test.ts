@@ -2,6 +2,7 @@
 // stands, BUTTON props, permission checks, PROP3, DUMP, swaps, props with [LS]menu.
 import { describe, it, expect } from 'vitest'
 import { buildFurniture, LS2_SCRIPTS } from '../../helpers/furniture.js'
+import { setCard, twoSets, SET1, SET2 } from '../_helpers.js'
 import { balls, FRAME, lateProp, names, plugins, POSES, propChair, propNames, PROPS, rezLate, said } from './_helpers.js'
 
 async function furniture(card: string, opts: { notecards?: Record<string, string>; scripts?: string[]; sitters?: number; sounds?: boolean } = {}) {
@@ -543,5 +544,32 @@ describe('[LS]plugins in a child prim', () => {
     f.linkset.remove()
     last.advanceTime(11_000)
     expect(last.dead).toBe(true)
+  })
+})
+
+describe('LuaSitter2 [LS]plugins props with two sets in one linkset', () => {
+  it('each set\'s [LS]plugins rezzes and removes the props of its own poses and sitters', async () => {
+    const card = (set: number, a: string, prop: string) => setCard(set, a).replace('SITTER 1', `PROP Other|${prop}|G1|<0,0,1>|<0,0,0>\nSITTER 1`)
+    const f = await twoSets({ set: ['[LS]plugins'], cards: [card(1, 'a', 'ball'), card(2, 'b', 'cube')], objects: PROPS })
+    const [alice, bob, carol] = ['Alice', 'Bob', 'Carol'].map((n) => f.avatar(n))
+    f.sit(alice!, SET1)
+    f.sit(bob!, SET1 + 1)
+    f.sit(carol!, SET2)
+    f.click(alice!, 'Other')
+    f.settle(2_000)
+    expect(names(f)).toEqual(['ball'])
+    f.click(carol!, 'Other')
+    f.settle(2_000)
+    expect(names(f)).toEqual(['ball', 'cube'])
+    // each prop was rezzed by its set's prim
+    const rezzer = (name: string) => f.rezzed().find((l) => l.prims[0]!.name === name)!.rez?.rezzerKey
+    expect([rezzer('ball'), rezzer('cube')]).toEqual([f.prims[SET1 - 1]!.key, f.prims[SET2 - 1]!.key])
+    // set 1's sitter standing removes set 1's prop only; set 2's pose change removes its own
+    f.stand(alice!)
+    f.settle(2_000)
+    expect(names(f)).toEqual(['cube'])
+    f.click(carol!, 'Sit')
+    f.settle(2_000)
+    expect(names(f)).toEqual([])
   })
 })

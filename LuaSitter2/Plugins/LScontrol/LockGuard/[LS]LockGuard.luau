@@ -119,7 +119,7 @@ LLEvents:on("link_message", function(sender: number, num: number, msg: string, i
     end
 
     if num == 90500 and USES_PROPS then
-        local data = ll.ParseStringKeepNulls(msg, {"|"}, {})
+        local data = string.split(msg, "|")
         local SITTER_NUMBER = int(data[2])
         if SITTER_NUMBER == SITTER or SITTER == -1 then
             avatar = id
@@ -157,9 +157,9 @@ LLEvents:on("link_message", function(sender: number, num: number, msg: string, i
                     -- FIX: skip sitting avatars (they are link numbers too)
                     if ll.GetAgentSize(key) == ZERO_VECTOR then
                         local prim_name = ll.GetLinkName(index)
-                        if string.find(ll.ToLower(prim_name), "ring", 1, true) then
-                            table.insert(ring_prims, prim_name)
-                            table.insert(ring_prims, tostring(key))
+                        if string.find(string.lower(prim_name), "ring", 1, true) then
+                            ring_prims[#ring_prims + 1] = prim_name
+                            ring_prims[#ring_prims + 1] = tostring(key)
                         end
                     end
                     index += 1

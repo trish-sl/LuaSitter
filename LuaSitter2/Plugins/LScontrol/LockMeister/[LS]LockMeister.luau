@@ -155,7 +155,7 @@ LLEvents:on("link_message", function(sender: number, num: number, msg: string, i
         if SITTER ~= int(msg) then -- msg: sitter|pose|...
             return
         end
-        local pose = ll.ParseString2List(msg, {"|"}, {})[2] or ""
+        local pose = string.match(msg, "^|*[^|]+|+([^|]+)") or ""
 
         if isKey(avatar) then
             ClearChains()
@@ -188,7 +188,7 @@ LLEvents:on("link_message", function(sender: number, num: number, msg: string, i
                     link_names[link_id] = link_name
                 end
                 if string.find(link_name, prim_name, 1, true) then
-                    table.insert(emitters, { link = link_id, lmcode = lm_target, state = 0 })
+                    emitters[#emitters + 1] = { link = link_id, lmcode = lm_target, state = 0 }
                     ll.RegionSayTo(avatar_key, lm_channel, avatar .. lm_target)
                     break
                 end
@@ -201,18 +201,18 @@ LLEvents:on("listen", function(_channel: number, _name: string, id: uuid, msg: s
     if avatar == NULL then -- We must have a user.
         return
     end
-    if ll.GetSubString(msg, 1, 36) ~= avatar then -- Target key must be our user.
+    if string.sub(msg, 1, 36) ~= avatar then -- Target key must be our user.
         return
     end
     if tostring(ll.GetOwnerKey(id)) ~= avatar then -- Attachment must belong to user.
         return
     end
 
-    if ll.GetSubString(msg, -3, -1) == " ok" then -- lmv1 ' ok' received
+    if string.sub(msg, -3, -1) == " ok" then -- lmv1 ' ok' received
         -- LMV1 Message structure:
         -- Request -> AVATAR_UUIDlmcode
         -- Reply   -> AVATAR_UUIDlmcode ok
-        local lm_target = ll.GetSubString(msg, 37, -4) -- strip the target key and " ok"
+        local lm_target = string.sub(msg, 37, -4) -- strip the target key and " ok"
         local e = findEmitter(lm_target)
         if not e then -- No emitter configured for this lm code.
             return

@@ -51,6 +51,7 @@
       instead of llSleep. DUMP lines are paced by LLTimers (0.2 s per line, as
       upstream) instead of llSleep, with 90021 sent after the last line; dumps
       requested while one is running are sent after it.
+    - FIX: after a swap with an empty seat the old seat's copy forgets its sitter.
 ]]
 
 local version = "3.0-lua1"
@@ -60,7 +61,7 @@ local product = "LuaSitter camera"
 local function posCard(n: number?): string
     if n then
         -- per-sitter notecard: never "LSpos 1", the name Second Life gives a duplicate copy
-        return "LSpos sitter " .. tostring(n)
+        return "LSpos sitter " .. n
     end
     if ll.GetInventoryType("LSpos") ~= INVENTORY_NOTECARD and ll.GetInventoryType("AVpos") == INVENTORY_NOTECARD then
         return "AVpos"
@@ -76,12 +77,15 @@ local NULL = tostring(NULL_KEY)
 
 -- LSL (integer) cast of a string
 local function int(s: string): number
-    local sign, hex = string.match(s, "^%s*([-+]?)0[xX](%x+)")
-    if hex then
-        local n = tonumber(hex, 16) or 0
-        return if sign == "-" then -n else n
+    local n = tonumber(string.match(s, "^%s*([-+]?%d+)")) or 0
+    if n == 0 and #s > 2 then -- "0x1F": hexadecimal
+        local sign, hex = string.match(s, "^%s*([-+]?)0[xX](%x+)")
+        if hex then
+            n = tonumber(hex, 16) or 0
+            return if sign == "-" then -n else n
+        end
     end
-    return tonumber(string.match(s, "^%s*([-+]?%d+)")) or 0
+    return n
 end
 
 -- Reads a string the way LSL's (vector) cast does; nil when that gives no vector.
@@ -137,8 +141,8 @@ local function L(t: {string}, i: number): string
     return t[i] or ""
 end
 
-local function split(s: string, sep: string): {string}
-    return ll.ParseStringKeepNulls(s, {sep}, {})
+local function trim(s: string): string
+    return string.match(s, "^%s*(.*%S)") or ""
 end
 
 -- Read a notecard line by line. onLine returns true to stop reading.
@@ -146,39 +150,26 @@ local function readNotecard(name: string, onLine: (string, number) -> boolean, o
     local lineNo = 1
     local query: uuid? = nil
     local handler: any = nil
-    local function finish()
-        if handler then
-            LLEvents:off("dataserver", handler)
-            handler = nil
-        end
-        onDone()
-    end
-    local function pump()
-        while true do
-            local data = ll.GetNotecardLineSync(name, lineNo)
-            if data == NAK then
-                query = ll.GetNotecardLine(name, lineNo)
-                return
-            elseif data == EOF or onLine(data, lineNo) then
-                finish()
+    -- data = line lineNo; goes on with the next lines until one is not cached by the
+    -- simulator (NAK): that one is asked for and comes as a dataserver event
+    local function read(data: string)
+        while data ~= NAK do
+            if data == EOF or onLine(data, lineNo) then
+                LLEvents:off("dataserver", handler)
+                onDone()
                 return
             end
             lineNo += 1
+            data = ll.GetNotecardLineSync(name, lineNo)
         end
+        query = ll.GetNotecardLine(name, lineNo)
     end
     handler = LLEvents:on("dataserver", function(qid: uuid, data: string)
-        if qid ~= query then
-            return
+        if qid == query then
+            read(data)
         end
-        query = nil
-        if data == EOF or onLine(data, lineNo) then
-            finish()
-            return
-        end
-        lineNo += 1
-        pump()
     end)
-    pump()
+    read(ll.GetNotecardLineSync(name, lineNo))
 end
 
 --------------------------------------------------------------------------
@@ -258,7 +249,7 @@ local function set_camera(byButton: boolean)
     if mySitter == "" or mySitter == NULL or touuid(mySitter) == nil then
         return
     end
-    if bit32.band(ll.GetPermissions(), PERMISSION_CONTROL_CAMERA) ~= 0
+    if bit32.btest(ll.GetPermissions(), PERMISSION_CONTROL_CAMERA)
         and tostring(ll.GetPermissionsKey()) == mySitter then
         local cam = findCamera(myPose)
         if cam == nil then
@@ -272,7 +263,7 @@ local function set_camera(byButton: boolean)
             if byButton then
                 lastByButton = cam
             end
-            local settings = split(cam.settings, "|")
+            local settings = string.split(cam.settings, "|")
             local r = ll.GetRot()
             local p = ll.GetPos()
             local pos = vec(L(settings, 1)) * r + p
@@ -298,17 +289,17 @@ end
 --------------------------------------------------------------------------
 -- returns command, part0 (trimmed), part1 (trimmed rest after the first "|")
 local function parseLine(data: string): (string, string, string)
-    local diamond = ll.SubStringIndex(data, "◆")
+    local diamond = string.find(data, "◆", 1, true)
     if diamond then
-        data = ll.GetSubString(data, diamond + 1, -1)
+        data = string.sub(data, diamond + #"◆")
     end
-    data = ll.StringTrim(data, STRING_TRIM)
-    local sp = ll.SubStringIndex(data, " ")
+    data = trim(data)
+    local sp = string.find(data, " ", 1, true)
     -- upstream quirk: without a space the command is the line minus its last character
-    local command = if sp then ll.GetSubString(data, 1, sp - 1) else ll.GetSubString(data, 1, -2)
-    local rest = if sp then ll.GetSubString(data, sp + 1, -1) else data
-    local parts = ll.ParseStringKeepNulls(rest, { " | ", " |", "| ", "|" }, {})
-    return command, ll.StringTrim(L(parts, 1), STRING_TRIM), ll.StringTrim(table.concat(parts, "|", 2), STRING_TRIM)
+    local command = if sp then string.sub(data, 1, sp - 1) else string.sub(data, 1, -2)
+    local rest = if sp then string.sub(data, sp + 1) else data
+    local parts = string.split((string.gsub(rest, " ?| ?", "|")), "|")
+    return command, trim(L(parts, 1)), trim(table.concat(parts, "|", 2))
 end
 
 -- Load the CAMERA lines of SCRIPT_CHANNEL: from its own card when there is one, else
@@ -331,10 +322,10 @@ local function loadData(onDone: () -> ())
         elseif command == "CAMERA" and section == SCRIPT_CHANNEL then
             if ll.GetFreeMemory() < MEMORY_MARGIN then
                 print(scriptName .. ": not enough memory for all CAMERA lines: stopped reading notecard '"
-                    .. name .. "' at line " .. tostring(lineNo) .. ". The cameras from there on are not used.")
+                    .. name .. "' at line " .. lineNo .. ". The cameras from there on are not used.")
                 return true
             end
-            table.insert(cameras, { trigger = part0, settings = part1 })
+            cameras[#cameras + 1] = { trigger = part0, settings = part1 }
         end
         return false
     end, onDone)
@@ -344,16 +335,16 @@ end
 -- Events
 --------------------------------------------------------------------------
 LLEvents:on("run_time_permissions", function(perm: number)
-    if bit32.band(perm, PERMISSION_CONTROL_CAMERA) ~= 0 then
+    if bit32.btest(perm, PERMISSION_CONTROL_CAMERA) then
         set_camera(false)
     end
 end)
 
 local function dump(msg: string, id: string)
     for _, c in cameras do
-        table.insert(outQueue, { "CAMERA " .. c.trigger .. "|" .. c.settings, msg })
+        outQueue[#outQueue + 1] = { "CAMERA " .. c.trigger .. "|" .. c.settings, msg }
     end
-    table.insert(outQueue, { false, msg, id })
+    outQueue[#outQueue + 1] = { false, msg, id }
     if not pumping then
         pumping = true
         pump()
@@ -371,7 +362,7 @@ LLEvents:on("link_message", function(sender: number, num: number, msg: string, i
     end
     if num == 90230 or num == 90231 then
         -- camera chosen from a menu button: id = "controller|...|sitter"
-        local data = split(id, "|")
+        local data = string.split(id, "|")
         local this_controller = L(data, 1)
         local this_sitter = L(data, #data)
         if this_sitter == mySitter then
@@ -387,12 +378,17 @@ LLEvents:on("link_message", function(sender: number, num: number, msg: string, i
         end
     elseif num == 90045 then
         -- pose playing: "sitter#|pose|..." id = sitter uuid
-        local data = split(msg, "|")
+        local data = string.split(msg, "|")
         if int(L(data, 1)) == SCRIPT_CHANNEL then
             mySitter = id
             myPose = L(data, 2)
             lastPose = myPose
             set_camera(false)
+        elseif id == mySitter then
+            -- FIX: after a swap with an empty seat no 90070 comes for the old seat: its copy
+            -- kept the sitter and set the camera too (upstream too)
+            lastByButton = nil
+            mySitter = NULL
         end
     elseif num == 90065 then
         -- someone stood up
@@ -415,11 +411,11 @@ LLEvents:on("link_message", function(sender: number, num: number, msg: string, i
             end
         end
         if id ~= "none" then
-            table.insert(cameras, { trigger = myPose, settings = id })
-            ll.Say(0, "CAMERA saved to '" .. myPose .. "' for SITTER " .. tostring(SCRIPT_CHANNEL) .. ".")
+            cameras[#cameras + 1] = { trigger = myPose, settings = id }
+            ll.Say(0, "CAMERA saved to '" .. myPose .. "' for SITTER " .. SCRIPT_CHANNEL .. ".")
             ll.Say(0, "CAMERA " .. myPose .. "|" .. id)
         else
-            ll.Say(0, "CAMERA cleared from '" .. myPose .. "' for SITTER " .. tostring(SCRIPT_CHANNEL) .. ".")
+            ll.Say(0, "CAMERA cleared from '" .. myPose .. "' for SITTER " .. SCRIPT_CHANNEL .. ".")
         end
         set_camera(false)
     elseif num == 90020 and (id == scriptName or id .. " " .. msg == scriptName) then
@@ -436,7 +432,7 @@ end)
 local notecard_keys = notecardKeys()
 
 LLEvents:on("changed", function(change: number)
-    if bit32.band(change, CHANGED_INVENTORY) ~= 0 and notecardKeys() ~= notecard_keys then
+    if bit32.btest(change, CHANGED_INVENTORY) and notecardKeys() ~= notecard_keys then
         ll.ResetScript()
     end
 end)
@@ -444,6 +440,6 @@ end)
 if ll.GetInventoryType(main_notecard) == INVENTORY_NOTECARD or hasOwnCard() then
     print(scriptName .. "[" .. version .. "] " .. product .. " loading...")
     loadData(function()
-        print(scriptName .. "[" .. version .. "] " .. tostring(#cameras) .. " Cameras Ready, Mem=" .. tostring(ll.GetFreeMemory()))
+        print(scriptName .. "[" .. version .. "] " .. #cameras .. " Cameras Ready, Mem=" .. ll.GetFreeMemory())
     end)
 end

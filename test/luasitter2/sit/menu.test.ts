@@ -3,18 +3,7 @@
 import { describe, it, expect } from 'vitest'
 import { buildFurniture, LS2_SCRIPTS, OWNER } from '../../helpers/furniture.js'
 import type { Furniture } from '../../helpers/furniture.js'
-import { dialogErrors, owner, posesCard } from './_helpers.js'
-
-async function oneSitter(card: string, animations = ['anim1', 'anim2', 'anim3']) {
-  const f = await buildFurniture({
-    sources: LS2_SCRIPTS,
-    scripts: ['[LS]sit'],
-    notecards: { LSpos: card },
-    animations,
-  })
-  f.start()
-  return f
-}
+import { dialogErrors, owner, posesCard, oneSitter, card, anims } from './_helpers.js'
 
 const SUBMENUS = `SITTER 0
 TOMENU Fun
@@ -54,22 +43,6 @@ async function chair(card: string, opts: { animations?: string[]; scripts?: stri
   })
   f.start()
   return f
-}
-
-/** n sitters, each with SYNC Hug (hug_N) first, then POSE Relax (relax_N). */
-function card(n: number): string {
-  const lines: string[] = []
-  for (let i = 0; i < n; i++) {
-    lines.push(`SITTER ${i}|Seat${i}`, `SYNC Hug|hug_${i}`, `POSE Relax|relax_${i}`,
-      `{Hug}<${i},0,0.5><0,0,0>`, `{Relax}<${i},0,0.5><0,0,90>`)
-  }
-  return lines.join('\n')
-}
-
-function anims(n: number): string[] {
-  const a: string[] = []
-  for (let i = 0; i < n; i++) a.push(`hug_${i}`, `relax_${i}`)
-  return a
 }
 
 interface Opts {
@@ -738,5 +711,28 @@ describe('[LS]sit: BUTTON "+" (keep the menu open) edge cases', () => {
     f.click(alice, 'Deep')
     expect(f.linked()).toContainEqual({ num: 90250, str: 'Deep', id: alice.key })
     expect(f.lastDialog(alice).buttons).toEqual(page2)
+  })
+})
+
+describe('[LS]sit: entries added before the current pose ([NEW] in helper mode)', () => {
+  it('a new submenu leaves the current pose the current one, for the menu and for [SAVE] (FIX)', async () => {
+    const f = await buildFurniture({
+      sources: LS2_SCRIPTS, scripts: ['[LS]sit'], animations: ['anim1', 'anim2', 'anim3'],
+      notecards: { LSpos: 'SITTER 0\nTOMENU More\nPOSE Top|anim3\nMENU More\nPOSE P1|anim1\nPOSE P2|anim2\n{P2}<0,0,0.5><0,0,0>' },
+    })
+    f.start()
+    const alice = f.avatar('Alice')
+    f.sit(alice)
+    f.click(alice, 'More*')
+    f.click(alice, 'P2')
+    f.touch(alice)
+    f.click(alice, '[BACK]') // the top menu: new entries go in there
+    f.broadcast(90300, '0', 'T:Fresh*||')
+    f.broadcast(90300, '0', 'M:Fresh*||')
+    f.touch(alice)
+    expect(f.lastDialog(alice).message).toContain('[P2]')
+    f.broadcast(90301, '0', 'P:P2|<0,0,0.7>|<0,0,0>|')
+    f.settle(2_000)
+    expect(f.playing(alice)).toEqual(['anim2'])
   })
 })

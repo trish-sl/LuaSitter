@@ -515,3 +515,147 @@ POSE B|anim2
     expect(placedZ(f)).toBe(0.5) // the oldest, forgotten
   })
 })
+
+describe('LuaSitter1: one LSsit per seat (AVsitter1\'s "1 AVsit script per seat")', () => {
+  // Each seat prim holds its own "LSsit" (the same name in every prim, as in Second Life; rezless 0.20)
+  // and its own LSpos with SITTER 0.
+  const seat = (a: string) => `SITTER 0\nPOSE Sit|${a}1\nPOSE Other|${a}2\n{Sit}<0,0,0.5><0,0,0>\n{Other}<0,0,0.6><0,0,0>`
+  async function lounge() {
+    const f = await buildFurniture({
+      sources: LS1_SCRIPTS,
+      scripts: [],
+      prims: 3,
+      childScripts: { 2: ['LSsit'], 3: ['LSsit'] },
+      primContents: { 2: { notecards: { LSpos: seat('a') }, animations: ['a1', 'a2'] }, 3: { notecards: { LSpos: seat('b') }, animations: ['b1', 'b2'] } },
+    })
+    f.start()
+    f.settle(5_000)
+    return f
+  }
+
+  it('each seat gets its own sit target, poses and menu; a pose change or a stand in one seat leaves the other alone', async () => {
+    const f = await lounge()
+    expect(f.prims.map((p) => p.params.sitTarget.enabled)).toEqual([false, true, true])
+    const alice = f.avatar('Alice')
+    const bob = f.avatar('Bob')
+    f.sit(alice, 2)
+    f.sit(bob, 3)
+    expect([f.playing(alice), f.playing(bob)]).toEqual([['a1'], ['b1']])
+    expect([f.lastDialog(alice), f.lastDialog(bob)].map((d) => [d.script, d.link])).toEqual([['LSsit', 2], ['LSsit', 3]])
+    f.click(alice, 'Other')
+    expect([f.playing(alice), f.playing(bob)]).toEqual([['a2'], ['b1']])
+    f.stand(alice)
+    expect([f.playing(alice), f.playing(bob)]).toEqual([[], ['b1']])
+    f.click(bob, 'Other')
+    expect(f.playing(bob)).toEqual(['b2'])
+    const carol = f.avatar('Carol')
+    f.sit(carol, 2)
+    expect([f.playing(carol), f.playing(bob)]).toEqual([['a1'], ['b2']])
+    expect(f.allScripts().filter((s) => s.crashed)).toEqual([])
+  })
+})
+
+describe('LSsit: several avatars at once', () => {
+  const CARD2 = 'SITTER 0\nPOSE A|anim1\nSITTER 1\nPOSE B|anim2'
+  async function bench() {
+    const f = await buildFurniture({ sources: LS1_SCRIPTS, scripts: ['LSsit', 'LSsit 1'], prims: 3, notecards: { LSpos: CARD2 }, animations: ['anim1', 'anim2', 'anim3'] })
+    f.start()
+    f.settle(5_000)
+    return f
+  }
+  const wa = (f: Furniture, a: Avatar) => f.world.avatars.find((x) => x.key === a.key)!
+  const sitNow = (f: Furniture, a: Avatar, link: number) => f.world.sitAvatar(wa(f, a), f.prims[link - 1]!)
+
+  for (const frames of [0, 1, 2, 5]) {
+    it(`two avatars who sit ${frames} frames apart each get a pose (FIX)`, async () => {
+      const f = await bench()
+      const [a, b] = [f.avatar('Alice'), f.avatar('Bob')]
+      sitNow(f, a, 1)
+      if (frames) f.advance(frames * 1000 / 45 + 0.1)
+      sitNow(f, b, 2)
+      f.settle(4_000)
+      expect([f.playing(a), f.playing(b)]).toEqual([['anim1'], ['anim2']])
+    })
+  }
+
+  it('an avatar who sits in the frame another stands up gets the free seat (FIX)', async () => {
+    const f = await bench()
+    const [a, b, c] = [f.avatar('Alice'), f.avatar('Bob'), f.avatar('Carol')]
+    f.sit(a, 1)
+    f.sit(b, 2)
+    f.settle(3_000)
+    f.world.standAvatar(wa(f, a))
+    sitNow(f, c, 1)
+    f.settle(4_000)
+    expect([f.playing(a), f.playing(b), f.playing(c)]).toEqual([[], ['anim2'], ['anim1']])
+  })
+})
+
+describe('LSsit: a submenu added before the current pose ([NEW])', () => {
+  it('[SAVE] still writes the position of the current pose (FIX)', async () => {
+    const f = await buildFurniture({
+      sources: LS1_SCRIPTS, scripts: ['LSsit'], animations: ['anim1', 'anim2'],
+      notecards: { LSpos: 'SITTER 0\nTOMENU ONE\nTOMENU TWO\nMENU ONE\nPOSE P1|anim1\nMENU TWO\nPOSE P2|anim2' },
+    })
+    f.start()
+    f.settle(5_000)
+    const a = f.avatar('Alice')
+    f.sit(a)
+    f.sendLinked('LSsit', 90000, 'P2', a.key)
+    f.sendLinked('LSsit', 90170, '0', 'T:NEW*|')
+    f.sendLinked('LSsit', 90170, '0', 'M:NEW*|')
+    f.sendLinked('LSsit', 90090, '0', '<1.00000, 2.00000, 3.00000>|<0.00000, 0.00000, 0.00000>')
+    f.sendLinked('LSsit', 90020, '0', '')
+    f.settle(12_000)
+    const dump = f.script('LSsit').chat.map((c) => c.text).join('\n')
+    expect(dump).toMatch(/\{P2\}<1\.0*, ?2\.0*, ?3\.0*>/)
+    expect(dump).not.toMatch(/\{P1\}<1\.0*, ?2/)
+  })
+})
+
+describe('LSsit and LSselect: button labels over 24 bytes', () => {
+  const labels = (f: Furniture, a: Avatar, start: string) => {
+    const { buttons } = f.lastDialog(a)
+    expect(buttons.every((b) => Buffer.byteLength(b) <= 24)).toBe(true)
+    return buttons.filter((b) => b.startsWith(start))
+  }
+
+  it('non-Latin pose names are shortened on the button, and each button plays its pose (FIX)', async () => {
+    const f = await buildFurniture({
+      sources: LS1_SCRIPTS, scripts: ['LSsit'], animations: ['anim1', 'anim2'],
+      notecards: { LSpos: 'SITTER 0\nPOSE すわるポーズいちばん一|anim1\nPOSE すわるポーズいちばん二|anim2' },
+    })
+    f.start()
+    f.settle(5_000)
+    const a = f.avatar('Alice')
+    f.sit(a)
+    const played: string[] = []
+    for (const i of [1, 0]) {
+      f.touch(a)
+      const found = labels(f, a, 'すわ').sort()
+      expect(new Set(found).size).toBe(2)
+      f.click(a, found[i]!)
+      f.settle(2_000)
+      played.push(...f.playing(a))
+    }
+    expect(played.sort()).toEqual(['anim1', 'anim2'])
+  })
+
+  it('long seat names are shortened in the seat menu, and each button takes its seat (FIX)', async () => {
+    const f = await buildFurniture({
+      sources: LS1_SCRIPTS, scripts: ['LSsit', 'LSsit 1', 'LSselect'], prims: 2, animations: ['anim1', 'anim2'],
+      notecards: { LSpos: 'SITTER 0|The left side of the big bed\nPOSE A|anim1\nPOSE C|anim1\nSITTER 1|The left side of the big bath\nPOSE B|anim2\nPOSE D|anim2' },
+    })
+    f.start()
+    f.settle(5_000)
+    const a = f.avatar('Alice')
+    f.sit(a, 1)
+    f.sendLinked('LSselect', 90009, '', a.key) // the seat menu
+    expect(f.dialogsFor(a).at(-1)?.script).toBe('LSselect')
+    const found = labels(f, a, 'The left')
+    expect(new Set(found).size).toBe(2)
+    f.click(a, found.find((b) => b.endsWith('1'))!) // the second seat: made unique with a number
+    f.settle(2_000)
+    expect(f.playing(a)).toEqual(['anim2'])
+  })
+})

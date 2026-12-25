@@ -94,12 +94,15 @@ end
 
 -- LSL (integer) cast of a string
 local function int(s: string): number
-    local sign, hex = string.match(s, "^%s*([-+]?)0[xX](%x+)")
-    if hex then
-        local n = tonumber(hex, 16) or 0
-        return if sign == "-" then -n else n
+    local n = tonumber(string.match(s, "^%s*([-+]?%d+)")) or 0
+    if n == 0 and #s > 2 then -- "0x1F": hexadecimal
+        local sign, hex = string.match(s, "^%s*([-+]?)0[xX](%x+)")
+        if hex then
+            n = tonumber(hex, 16) or 0
+            return if sign == "-" then -n else n
+        end
     end
-    return tonumber(string.match(s, "^%s*([-+]?%d+)")) or 0
+    return n
 end
 
 -- llList2String of a list of strings (1-based)
@@ -107,25 +110,23 @@ local function L(t: {string}, i: number): string
     return t[i] or ""
 end
 
+local function trim(s: string): string
+    return string.match(s, "^%s*(.*%S)") or ""
+end
+
 local function startsWith(s: string, p: string): boolean
     return string.sub(s, 1, #p) == p
 end
 
 local function replace(s: string, search: string, rep: string): string
-    return ll.ReplaceSubString(s, search, rep, 0)
-end
-
-local function split(s: string, sep: string): {string}
-    return ll.ParseStringKeepNulls(s, {sep}, {})
+    return table.concat(string.split(s, search), rep)
 end
 
 local function orderButtons(b: {string}): {string}
+    -- rows of 3 from the end (the last 12 buttons at most), top row first
     local out = {}
-    -- rows of 3 from the end of b, bottom row first; at most 12 buttons
-    for last = #b, math.max(#b - 9, 1), -3 do
-        for i = math.max(last - 2, 1), last do
-            table.insert(out, b[i])
-        end
+    for last = #b, #b - 9, -3 do
+        table.move(b, math.max(last - 2, 1), last, #out + 1, out)
     end
     return out
 end
@@ -234,7 +235,7 @@ local function pump()
 end
 
 local function Readout_Say(say: string | false)
-    table.insert(outQueue, say)
+    outQueue[#outQueue + 1] = say
     if not pumping then
         pumping = true
         pump()
@@ -261,11 +262,11 @@ local function avprop_is_copy_transfer(mask: number): boolean
         return false
     end
     local perms = ll.GetInventoryPermMask(ps, mask)
-    return bit32.band(perms, PERM_COPY) ~= 0 and bit32.band(perms, PERM_TRANSFER) ~= 0
+    return bit32.btest(perms, PERM_COPY) and bit32.btest(perms, PERM_TRANSFER)
 end
 
 local function prim_is_mod(): boolean
-    return bit32.band(ll.GetObjectPermMask(MASK_OWNER), PERM_MODIFY) ~= 0
+    return bit32.btest(ll.GetObjectPermMask(MASK_OWNER), PERM_MODIFY)
 end
 
 local function owner(): string
@@ -276,8 +277,8 @@ local function options_menu()
     local menu_items = {"[BACK]"}
     local text = "Prop options:\n"
     if avprop_is_copy_transfer(MASK_OWNER) and prim_is_mod() then
-        table.insert(menu_items, "[NEW]")
-        table.insert(menu_items, "[DUMP]")
+        menu_items[#menu_items + 1] = "[NEW]"
+        menu_items[#menu_items + 1] = "[DUMP]"
         text ..= "\n[NEW] = Add a new prop."
         text ..= "\n[DUMP] = Read settings to chat."
     end
@@ -289,7 +290,7 @@ end
 local function choice_menu(options: {string}, menu_text: string)
     last_text = menu_text
     choosing = true
-    menu_text = "\n(Page " .. tostring(menu_page + 1) .. "/" .. tostring(menu_pages) .. ")\n" .. menu_text .. "\n\n"
+    menu_text = "\n(Page " .. (menu_page + 1) .. "/" .. menu_pages .. ")\n" .. menu_text .. "\n\n"
     local menu_items: {string} = {}
     if #options == 0 then
         menu_text = "\nNo items of required type in the prim inventory."
@@ -311,35 +312,33 @@ local function choice_menu(options: {string}, menu_text: string)
             if charLen(item) > cutoff then
                 item = ll.GetSubString(item, 1, cutoff + 1) .. ".."
             end
-            lines[i] = tostring(i) .. "." .. item .. "\n"
+            lines[i] = i .. "." .. item .. "\n"
             total += #lines[i]
         end
         if total > 511 then
             local share = math.floor((511 - fixed) / #options)
             for i, item in options do
-                local room = share - #(tostring(i) .. ".") - #"..\n"
-                if #(tostring(i) .. "." .. item .. "\n") > share then
+                local room = share - #(i .. ".\n")
+                if #item > room then
                     local n = charLen(item)
-                    while n > 0 and #ll.GetSubString(item, 1, n) > room do
+                    while n > 0 and #ll.GetSubString(item, 1, n) > room - 2 do
                         n -= 1
                     end
-                    local cut = if n > 0 then ll.GetSubString(item, 1, n) else ""
-                    lines[i] = tostring(i) .. "." .. cut .. "..\n"
-                else
-                    lines[i] = tostring(i) .. "." .. item .. "\n"
+                    item = (if n > 0 then ll.GetSubString(item, 1, n) else "") .. ".."
                 end
+                lines[i] = i .. "." .. item .. "\n"
             end
         end
         for i in lines do
-            table.insert(menu_items, tostring(i))
+            menu_items[#menu_items + 1] = tostring(i)
         end
         menu_text ..= table.concat(lines)
         while #menu_items < number_per_page do
-            table.insert(menu_items, " ")
+            menu_items[#menu_items + 1] = " "
         end
-        table.insert(menu_items, "[BACK]")
-        table.insert(menu_items, "[<<]")
-        table.insert(menu_items, "[>>]")
+        menu_items[#menu_items + 1] = "[BACK]"
+        menu_items[#menu_items + 1] = "[<<]"
+        menu_items[#menu_items + 1] = "[>>]"
     end
     dialog(owner(), menu_text, menu_items)
 end
@@ -352,7 +351,7 @@ local function get_choices(page: number): {string}
     local count = ll.GetInventoryNumber(INVENTORY_OBJECT)
     local i = start
     while #options + start < stop and i < count do
-        table.insert(options, ll.GetInventoryName(INVENTORY_OBJECT, i + 1))
+        options[#options + 1] = ll.GetInventoryName(INVENTORY_OBJECT, i + 1)
         i += 1
     end
     menu_pages = math.ceil(count / number_per_page)
@@ -369,19 +368,19 @@ local function avmenu(return_pages: boolean, av: string): number
         total_items += 1
         i += 1
     end
-    local menu_items2: {string} = {}
+    local menu_items1: {string} = {} -- [BACK] and the entries, then menu_items2
     if current_menu ~= -1 then
-        table.insert(menu_items2, "[BACK]")
+        menu_items1[1] = "[BACK]"
     end
-    local menu_items1: {string} = {}
+    local menu_items2: {string} = {}
     if prop_script() then
-        table.insert(menu_items2, "[OWNER]")
+        menu_items2[#menu_items2 + 1] = "[OWNER]"
     end
-    if total_items + #menu_items2 > 12 then
-        table.insert(menu_items2, "[<<]")
-        table.insert(menu_items2, "[>>]")
+    if total_items + #menu_items1 + #menu_items2 > 12 then
+        menu_items2[#menu_items2 + 1] = "[<<]"
+        menu_items2[#menu_items2 + 1] = "[>>]"
     end
-    local items_per_page = 12 - #menu_items2
+    local items_per_page = 12 - #menu_items1 - #menu_items2
     if return_pages then
         local pages = total_items // items_per_page
         if total_items % items_per_page == 0 then
@@ -401,14 +400,14 @@ local function avmenu(return_pages: boolean, av: string): number
             local pfx = string.sub(entry, 1, 2)
             local name = entry
             if pfx == "T:" or pfx == "S:" or pfx == "B:" then
-                local first = L(ll.ParseString2List(entry, {"|"}, {}), 1)
-                name = ll.GetSubString(first, 3, 99999)
+                local first = string.match(entry, "[^|]+") or ""
+                name = string.sub(first, 3)
             end
             local stem, star = name, ""
             if pfx == "T:" and string.sub(name, -1) == "*" then
                 stem, star = string.sub(name, 1, -2), "*"
             end
-            table.insert(page, {j, stem, star})
+            page[#page + 1] = {j, stem, star}
         end
     end
     -- FIX: llDialog takes at most 24 bytes per button; upstream cut names to
@@ -437,11 +436,7 @@ local function avmenu(return_pages: boolean, av: string): number
             end
             labels[label] = j + 1
         end
-        table.insert(menu_items1, label)
-    end
-    if menu_items2[1] == "[BACK]" then
-        table.insert(menu_items1, 1, "[BACK]")
-        table.remove(menu_items2, 1)
+        menu_items1[#menu_items1 + 1] = label
     end
     menu_channel = randomChannel()
     ll.ListenRemove(listen_handle)
@@ -474,7 +469,7 @@ local function menu_check(name: string, id: string, msg: string, menu_function: 
             ll.Dialog(K(id), product .. " " .. version .. "\n\n" .. L(ll.ParseString2List(last_menu_avatar, {" "}, {}), 1) .. " is already using the menu.\nPlease wait a moment.", {"OK"}, -585868)
         end
     else
-        ll.Dialog(K(id), product .. " " .. version .. "\n\n" .. "Sorry, the owner has set this menu to: " .. MENUCONTROL_TYPES[MENUCONTROL_INDEX], {"OK"}, -585868)
+        ll.Dialog(K(id), product .. " " .. version .. "\n\nSorry, the owner has set this menu to: " .. MENUCONTROL_TYPES[MENUCONTROL_INDEX], {"OK"}, -585868)
     end
 end
 
@@ -499,9 +494,6 @@ end
 --------------------------------------------------------------------------
 -- Dialog replies
 --------------------------------------------------------------------------
-local CHOICE_BUTTONS = {["1"] = true, ["2"] = true, ["3"] = true, ["4"] = true, ["5"] = true,
-    ["6"] = true, ["7"] = true, ["8"] = true, ["9"] = true}
-
 LLEvents:on("listen", function(_channel: number, _name: string, uid: uuid, msg: string)
     local id = tostring(uid)
     if choice ~= "" then
@@ -509,7 +501,7 @@ LLEvents:on("listen", function(_channel: number, _name: string, uid: uuid, msg: 
             naming()
         else
             local perms = ll.GetInventoryPermMask(choice, MASK_NEXT)
-            if bit32.band(perms, PERM_COPY) == 0 then
+            if not bit32.btest(perms, PERM_COPY) then
                 ll.Say(0, "Could not add prop '" .. choice .. "'. Props and their content must be COPY-OK for NEXT owner.")
             else
                 ll.MessageLinked(LINK_THIS, 90173, msg, choice) -- add PROP line to [LS]plugins
@@ -525,7 +517,7 @@ LLEvents:on("listen", function(_channel: number, _name: string, uid: uuid, msg: 
         end
         return
     end
-    if choosing and CHOICE_BUTTONS[msg] then
+    if choosing and string.match(msg, "^[1-9]$") then
         choosing = false
         choice = L(get_choices(menu_page), int(msg))
         naming()
@@ -542,9 +534,9 @@ LLEvents:on("listen", function(_channel: number, _name: string, uid: uuid, msg: 
     -- a label of the menu dialog: the entry it shows (its label may be shortened)
     local shownIndex = shown[msg]
     if shownIndex then
-        local first = L(ll.ParseString2List(MENU_LIST[shownIndex] or "", {"|"}, {}), 1)
+        local first = string.match(MENU_LIST[shownIndex] or "", "[^|]+") or ""
         if string.sub(first, 2, 2) == ":" then
-            msg = ll.GetSubString(first, 3, 99999)
+            msg = string.sub(first, 3)
         end
     end
     local mindex_test = table.find(MENU_LIST, "M:" .. msg)
@@ -558,7 +550,7 @@ LLEvents:on("listen", function(_channel: number, _name: string, uid: uuid, msg: 
         mindex_test = findButton(msg)
     end
     if mindex_test then
-        local button_data = split(DATA_LIST[mindex_test] or "", SEP)
+        local button_data = string.split(DATA_LIST[mindex_test] or "", SEP)
         local toucher = id
         if L(button_data, 2) ~= "" then
             msg = L(button_data, 2)
@@ -570,22 +562,17 @@ LLEvents:on("listen", function(_channel: number, _name: string, uid: uuid, msg: 
         ll.MessageLinked(LINK_SET, n, msg, id)
         -- LuaSitter: a "+" after the number (BUTTON Chains|90242+) keeps the menu open;
         -- the number is read as before (LSL's cast also ignores the "+")
-        if n ~= 90005 and string.sub(ll.StringTrim(L(button_data, 1), STRING_TRIM), -1) == "+" then
+        if n ~= 90005 and string.sub(trim(L(button_data, 1)), -1) == "+" then
             avmenu(false, toucher)
         end
         return
     elseif msg == "[>>]" or msg == "[<<]" then
         if choosing then
-            if msg == "[>>]" then
-                menu_page += 1
-                if menu_page >= menu_pages then
-                    menu_page = 0
-                end
-            else
-                menu_page -= 1
-                if menu_page < 0 then
-                    menu_page = menu_pages - 1
-                end
+            menu_page += if msg == "[>>]" then 1 else -1
+            if menu_page >= menu_pages then
+                menu_page = 0
+            elseif menu_page < 0 then
+                menu_page = menu_pages - 1
             end
             choice_menu(get_choices(menu_page), last_text)
         else
@@ -680,7 +667,7 @@ LLEvents:on("touch_start", function(events: {DetectedEvent})
 end)
 
 LLEvents:on("changed", function(change: number)
-    if bit32.band(change, CHANGED_INVENTORY) ~= 0 then
+    if bit32.btest(change, CHANGED_INVENTORY) then
         if posCardSig() ~= notecard_key then
             ll.ResetScript()
         end
@@ -709,81 +696,69 @@ local function readNotecard(name: string, onLine: (string, number) -> (), onDone
     local lineNo = 1
     local query: uuid? = nil
     local handler: any = nil
-    local function finish()
-        if handler then
-            LLEvents:off("dataserver", handler)
-            handler = nil
-        end
-        onDone(lineNo - 1)
-    end
-    local function pump()
-        while true do
-            local data = ll.GetNotecardLineSync(name, lineNo)
-            if data == NAK then
-                query = ll.GetNotecardLine(name, lineNo)
-                return
-            elseif data == EOF then
-                finish()
+    -- data = line lineNo; goes on with the next lines until one is not cached by the
+    -- simulator (NAK): that one is asked for and comes as a dataserver event
+    local function read(data: string)
+        while data ~= NAK do
+            if data == EOF then
+                LLEvents:off("dataserver", handler)
+                onDone(lineNo - 1)
                 return
             end
             onLine(data, lineNo)
             lineNo += 1
+            data = ll.GetNotecardLineSync(name, lineNo)
         end
+        query = ll.GetNotecardLine(name, lineNo)
     end
     handler = LLEvents:on("dataserver", function(qid: uuid, data: string)
-        if qid ~= query then
-            return
+        if qid == query then
+            read(data)
         end
-        query = nil
-        if data == EOF then
-            finish()
-            return
-        end
-        onLine(data, lineNo)
-        lineNo += 1
-        pump()
     end)
-    pump()
+    read(ll.GetNotecardLineSync(name, lineNo))
 end
 
 local function onNotecardLine(data: string, _n: number)
-    local diamond = ll.SubStringIndex(data, "◆")
+    local diamond = string.find(data, "◆", 1, true)
     if diamond then
-        data = ll.GetSubString(data, diamond + 1, 99999)
+        data = string.sub(data, diamond + #"◆")
     end
-    data = ll.StringTrim(data, STRING_TRIM)
+    data = trim(data)
     local command: string
     local rest: string
-    local sp = ll.SubStringIndex(data, " ")
+    local sp = string.find(data, " ", 1, true)
     if sp then
-        command = ll.GetSubString(data, 1, sp - 1)
-        rest = ll.GetSubString(data, sp + 1, 99999)
+        command = string.sub(data, 1, sp - 1)
+        rest = string.sub(data, sp + 1)
     else
-        command = ll.GetSubString(data, 1, -2) -- upstream quirk: with no space, the last character is dropped
+        command = string.sub(data, 1, -2) -- upstream quirk: with no space, the last character is dropped
         rest = data
     end
-    local parts = ll.ParseStringKeepNulls(rest, {" | ", " |", "| ", "|"}, {})
-    local part0 = ll.StringTrim(L(parts, 1), STRING_TRIM)
+    local parts = string.split((string.gsub(rest, " ?| ?", "|")), "|")
+    local part0 = trim(L(parts, 1))
     local part1 = L(parts, 2)
     if #parts > 1 then
-        part1 = ll.StringTrim(table.concat(parts, SEP, 2), STRING_TRIM)
+        part1 = trim(table.concat(parts, SEP, 2))
     end
     if command == "TEXT" then
         custom_text = replace(part0, "\\n", "\n")
     end
-    part0 = ll.GetSubString(part0, 1, 23)
+    if #part0 > 23 then
+        part0 = ll.GetSubString(part0, 1, 23)
+    end
     if command == "MENU" then
-        table.insert(MENU_LIST, "M:" .. part0 .. "*")
-        table.insert(DATA_LIST, "")
+        MENU_LIST[#MENU_LIST + 1] = "M:" .. part0 .. "*"
+        DATA_LIST[#DATA_LIST + 1] = ""
     elseif command == "TOMENU" then
-        table.insert(MENU_LIST, "T:" .. part0 .. "*")
-        table.insert(DATA_LIST, "")
+        MENU_LIST[#MENU_LIST + 1] = "T:" .. part0 .. "*"
+        DATA_LIST[#DATA_LIST + 1] = ""
     elseif command == "BUTTON" then
-        table.insert(MENU_LIST, "B:" .. part0)
+        MENU_LIST[#MENU_LIST + 1] = "B:" .. part0
         if part1 == "" then
             part1 = "90200"
         end
-        table.insert(DATA_LIST, part1)
+        DATA_LIST[#DATA_LIST + 1] = part1
     elseif command == "MTYPE" then
         MTYPE = int(part0)
     elseif command == "LMSOURCE" then
@@ -804,7 +779,7 @@ if not removed and not check_avsit() then
     Out("Loading...")
     if ll.GetInventoryType(notecard_name) == INVENTORY_NOTECARD then
         readNotecard(notecard_name, onNotecardLine, function(_total: number)
-            Out(tostring(#MENU_LIST) .. " menu items Ready, Memory: " .. tostring(ll.GetFreeMemory()))
+            Out(#MENU_LIST .. " menu items Ready, Memory: " .. ll.GetFreeMemory())
             ll.PassTouches(0)
             if MTYPE == 3 then
                 ll.PassTouches(1)

@@ -45,7 +45,7 @@ local SCRIPT = ll.GetScriptName()
 local function posCard(n: number?): string
     if n then
         -- per-sitter notecard: never "LSpos 1", the name Second Life gives a duplicate copy
-        return "LSpos sitter " .. tostring(n)
+        return "LSpos sitter " .. n
     end
     if ll.GetInventoryType("LSpos") ~= INVENTORY_NOTECARD and ll.GetInventoryType("AVpos") == INVENTORY_NOTECARD then
         return "AVpos"
@@ -85,41 +85,27 @@ local function readNotecard(name: string, onLine: (string, number) -> (), onDone
     local lineNo = 1
     local query: uuid? = nil
     local handler: any = nil
-    local function finish()
-        if handler then
-            LLEvents:off("dataserver", handler)
-            handler = nil
-        end
-        onDone(lineNo - 1)
-    end
-    local function pump()
-        while true do
-            local data = ll.GetNotecardLineSync(name, lineNo)
-            if data == NAK then
-                query = ll.GetNotecardLine(name, lineNo)
-                return
-            elseif data == EOF then
-                finish()
+    -- data = line lineNo; goes on with the next lines until one is not cached by the
+    -- simulator (NAK): that one is asked for and comes as a dataserver event
+    local function read(data: string)
+        while data ~= NAK do
+            if data == EOF then
+                LLEvents:off("dataserver", handler)
+                onDone(lineNo - 1)
                 return
             end
             onLine(data, lineNo)
             lineNo += 1
+            data = ll.GetNotecardLineSync(name, lineNo)
         end
+        query = ll.GetNotecardLine(name, lineNo)
     end
     handler = LLEvents:on("dataserver", function(qid: uuid, data: string)
-        if qid ~= query then
-            return
+        if qid == query then
+            read(data)
         end
-        query = nil
-        if data == EOF then
-            finish()
-            return
-        end
-        onLine(data, lineNo)
-        lineNo += 1
-        pump()
     end)
-    pump()
+    read(ll.GetNotecardLineSync(name, lineNo))
 end
 
 -- round to a 32-bit float, like an LSL float variable
@@ -254,7 +240,7 @@ end
 
 -- upstream FormatFloat (both shifter and MLP-converter), float32 arithmetic
 local function FormatFloat(f: number, num_decimals: number): string
-    local rounding = f32(f32(tonumber(".5e-" .. tostring(num_decimals)) or 0) - f32(0.5e-6))
+    local rounding = f32(f32(tonumber(".5e-" .. num_decimals) or 0) - f32(0.5e-6))
     f = f32(f)
     f = f32(if f < 0 then f - rounding else f + rounding)
     local ret = sub0(monoFloatStr(f, 6), 0, num_decimals - (if num_decimals == 0 then 1 else 0) - 7)
@@ -296,7 +282,7 @@ local function pump()
 end
 
 local function enqueue(delay: number, run: () -> ())
-    table.insert(outQueue, { delay = delay, run = run, waited = false })
+    outQueue[#outQueue + 1] = { delay = delay, run = run, waited = false }
     if not pumping then
         pumping = true
         pump()
@@ -351,7 +337,7 @@ local function generate()
     Readout_Say(cutLine("BELOW", NOTECARD_BASENAME))
     Readout_Say("")
     for i = 1, total do
-        Readout_Say("POSE " .. name .. tostring(i) .. "|" .. ll.GetInventoryName(INVENTORY_ANIMATION, i))
+        Readout_Say("POSE " .. name .. i .. "|" .. ll.GetInventoryName(INVENTORY_ANIMATION, i))
     end
     Readout_Say("")
     Readout_Say(cutLine("ABOVE", NOTECARD_BASENAME))
@@ -505,7 +491,7 @@ local function shiftTouch(link: number)
         local params = ll.GetLinkPrimitiveParams(link, { PRIM_POS_LOCAL, PRIM_ROT_LOCAL })
         shift.target_prim_pos = params[1] :: vector
         shift.target_prim_rot = params[2] :: quaternion
-        print("Converting " .. shift.notecard_name .. " for use in prim #" .. tostring(link))
+        print("Converting " .. shift.notecard_name .. " for use in prim #" .. link)
         shiftRead()
     end
 end
@@ -526,7 +512,7 @@ local function startShift()
         local n = ll.GetInventoryName(INVENTORY_NOTECARD, i)
         -- the cards [LS]sit reads: sitter 1 and up, no leading zero
         if string.match(n, "^LSpos sitter [1-9]%d*$") and #cards < 12 then
-            table.insert(cards, n)
+            cards[#cards + 1] = n
         end
     end
     if #cards > 1 then
@@ -569,7 +555,7 @@ local function mlpConvert()
         local name = ll.GetInventoryName(INVENTORY_NOTECARD, i)
         local head = sub0(name, 0, 9)
         if head == ".MENUITEMS" or head == ".POSITIONS" then
-            table.insert(notecards, name)
+            notecards[#notecards + 1] = name
         end
     end
 
@@ -618,7 +604,7 @@ local function mlpConvert()
             elseif animator_count + 1 < animator_total then
                 animator_count += 1
                 Readout_Say(" ")
-                Readout_Say("SITTER " .. tostring(animator_count))
+                Readout_Say("SITTER " .. animator_count)
                 readCard(1)
             else
                 Readout_Say(" ")
@@ -633,7 +619,7 @@ local function mlpConvert()
     if #notecards > 0 then
         Readout_Say(cutLine("BELOW", NOTECARD_BASENAME))
         Readout_Say(" ")
-        Readout_Say("SITTER " .. tostring(animator_count))
+        Readout_Say("SITTER " .. animator_count)
         readCard(1)
     else
         Out("No MLP notecards found!")

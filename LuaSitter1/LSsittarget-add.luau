@@ -95,7 +95,7 @@ LLEvents:on("link_message", function(sender: number, n: number, msg: string, id:
     if n == 90190 and msg == "starget" then
         if not table.find(sittarget_scripts, sender) then
             local before = my_sitter()
-            table.insert(sittarget_scripts, sender)
+            sittarget_scripts[#sittarget_scripts + 1] = sender
             table.sort(sittarget_scripts)
             -- a 90180 heard before the prims knew each other: apply it now
             local last = last_targets[my_sitter()]

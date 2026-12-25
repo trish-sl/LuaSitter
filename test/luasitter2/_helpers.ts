@@ -115,3 +115,50 @@ export async function build(card: string, opts: { scripts?: string[]; prims?: nu
   f.start()
   return f
 }
+
+/**
+ * A pose notecard for one set of a furniture with several sets ("Multiple Setups"): `SET <set>`, two
+ * sitters, poses Sit and Other playing `<a>1`..`<a>4`. `extra` goes before the first SITTER line.
+ */
+export const setCard = (set: number, a: string, extra = '') => `SET ${set}
+${extra}SITTER 0
+POSE Sit|${a}1
+POSE Other|${a}3
+{Sit}<0,0,0.5><0,0,0>
+{Other}<0,0,0.6><0,0,0>
+SITTER 1
+POSE Sit|${a}2
+POSE Other|${a}4
+{Sit}<0.5,0,0.5><0,0,0>
+{Other}<0.5,0,0.6><0,0,0>`
+
+/** The links of the two sets of `twoSets`: the prim holding each set's scripts and notecard, and its second seat. */
+export const SET1 = 2
+export const SET2 = 4
+
+/**
+ * Furniture with two couples setups in different prims, as AVsitter's "Multiple Setups": prim 2 holds
+ * "[LS]sit", "[LS]sit 1" (and `set`) with an LSpos of SET 1 and animations a1-a4, prim 4 the same scripts
+ * with SET 2 and b1-b4. The sit targets are given by prim descriptions: 1-0 and 1-1 on links 2 and 3,
+ * 2-0 and 2-1 on links 4 and 5, -1 on the root. Same script names in two prims (rezless 0.20): read
+ * them with `f.script(name, SET1)`. `variants` adds animations to both sets, named a<variant> and b<variant>
+ * ("1+": a1+ and b1+).
+ */
+export async function twoSets(opts: { set?: string[]; root?: string[]; cards?: [string, string]; variants?: string[]; objects?: Record<string, string[]>; start?: boolean } = {}) {
+  const scripts = ['[LS]sit', '[LS]sit 1', ...(opts.set ?? [])]
+  const anims = (a: string) => [1, 2, 3, 4].map(String).concat(opts.variants ?? []).map((v) => `${a}${v}`)
+  const f = await buildFurniture({
+    sources: LS2_SCRIPTS,
+    scripts: opts.root ?? [],
+    prims: 5,
+    childScripts: { [SET1]: scripts, [SET2]: scripts },
+    primContents: {
+      [SET1]: { notecards: { LSpos: opts.cards?.[0] ?? setCard(1, 'a') }, animations: anims('a') },
+      [SET2]: { notecards: { LSpos: opts.cards?.[1] ?? setCard(2, 'b') }, animations: anims('b') },
+    },
+    ...(opts.objects ? { objects: opts.objects, objectsLink: [SET1, SET2] } : {}),
+  })
+  ;['-1', '1-0', '1-1', '2-0', '2-1'].forEach((d, i) => { f.prims[i]!.description = d })
+  if (opts.start ?? true) f.start()
+  return f
+}

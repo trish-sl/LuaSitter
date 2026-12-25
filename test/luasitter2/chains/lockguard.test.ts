@@ -225,6 +225,7 @@ describe('LuaSitter2 [LS]LockGuard with other settings', () => {
     const filename = LG_FILE.replace(/\.luau$/, ' (settings changed by lockguard.test.ts).luau')
     const lg = await loadScript({ source, filename, coverageAs: LG_FILE, host: f.prims[0]!, scriptName: '[LS]LockGuard', owner: OWNER })
     ;(f.scripts as Record<string, typeof lg>)['[LS]LockGuard'] = lg
+    ;(f.scriptsByPrim[0] as Record<string, typeof lg>)['[LS]LockGuard'] = lg // (the harness reads scripts prim by prim)
     lg.start()
     f.start()
     return f

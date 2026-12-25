@@ -40,17 +40,16 @@ local function K(s: string?): uuid
     return touuid(s or "") or NULL_KEY
 end
 
-local function int(v: any): number
-    if type(v) == "number" then
-        return if v >= 0 then math.floor(v) else math.ceil(v)
+local function int(s: string): number
+    local n = tonumber(string.match(s, "^%s*([-+]?%d+)")) or 0
+    if n == 0 and #s > 2 then -- "0x1F": hexadecimal
+        local sign, hex = string.match(s, "^%s*([-+]?)0[xX](%x+)")
+        if hex then
+            n = tonumber(hex, 16) or 0
+            return if sign == "-" then -n else n
+        end
     end
-    local s = tostring(v or "")
-    local sign, hex = string.match(s, "^%s*([-+]?)0[xX](%x+)")
-    if hex then
-        local n = tonumber(hex, 16) or 0
-        return if sign == "-" then -n else n
-    end
-    return tonumber(string.match(s, "^%s*([-+]?%d+)")) or 0
+    return n
 end
 
 local function num(v: any): number
@@ -61,12 +60,8 @@ local function num(v: any): number
     return tonumber(string.match(s, "^%s*([-+]?%d*%.?%d+[eE][-+]?%d+)") or string.match(s, "^%s*([-+]?%d*%.?%d+)") or "") or 0
 end
 
-local function L(t: { any }, i: number): string
-    local v = t[i]
-    if v == nil then
-        return ""
-    end
-    return tostring(v)
+local function L(t: {string}, i: number): string
+    return t[i] or ""
 end
 
 -- constant lists for ll.ParseString2List (not built again for every message)
@@ -121,8 +116,8 @@ local function warp(pos: vector)
     local rules: { any } = {}
     local n = math.ceil(vector.magnitude(pos - ll.GetPos()) / 10)
     for _ = 1, n do
-        table.insert(rules, PRIM_POSITION)
-        table.insert(rules, pos)
+        rules[#rules + 1] = PRIM_POSITION
+        rules[#rules + 1] = pos
     end
     ll.SetLinkPrimitiveParamsFast(LINK_THIS, rules)
 end

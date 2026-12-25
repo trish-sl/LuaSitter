@@ -1,6 +1,7 @@
 // Helpers shared by the utility tests (updater, Migrate, setup checker, notecard tools).
-import { makeInventoryItem } from '@rezless/vitest'
-import { buildFurniture, LS2_SCRIPTS, OWNER, REPO } from '../../helpers/furniture.js'
+import path from 'node:path'
+import { loadLinkset, makeInventoryItem } from '@rezless/vitest'
+import { buildFurniture, INERT, LS2_SCRIPTS, OWNER, REGION, REPO } from '../../helpers/furniture.js'
 import type { Furniture } from '../../helpers/furniture.js'
 
 export const RECEIVER = 'update receiver (auto removing)'
@@ -32,3 +33,28 @@ export const names = (f: Furniture) => f.prims[0]!.inventory.map((i) => i.name)
 export const ARCHIVE = REPO + 'Archive (Original AVSitter Source)/AVsitter2/'
 
 export const PERM_MODIFY = 0x4000
+
+/** A sender object `dx` m east of the furniture: the sender script, plus scripts (by source) and items. */
+export async function senderNear(f: Furniture, opts: { dx?: number; scripts?: Record<string, string | typeof INERT>; items?: ReturnType<typeof makeInventoryItem>[] } = {}) {
+  const scripts = [{ name: 'LS-update-sender', source: path.normalize(LS2_SCRIPTS['LS-update-sender']!) as string | typeof INERT }]
+  for (const [name, source] of Object.entries(opts.scripts ?? {})) {
+    scripts.push({ name, source: typeof source === 'string' ? path.normalize(source) : source })
+  }
+  const l = await loadLinkset({
+    world: f.world, region: REGION, owner: OWNER, position: { x: 128 + (opts.dx ?? 0), y: 128, z: 25 },
+    prims: [{ name: 'Sender', scripts, inventory: opts.items ?? [] }],
+  })
+  const s = l.scripts['LS-update-sender']!
+  s.start()
+  f.settle(1_000)
+  const touch = () => {
+    l.linkset.touch(1, { avatar: owner })
+    f.settle(1_000)
+  }
+  const choose = (button: string, wait = 1_000) => {
+    s.answerDialog(button, { name: owner.name })
+    f.settle(wait)
+  }
+  const told = () => s.chat.filter((c) => c.channel === 0).map((c) => c.text)
+  return { l, s, touch, choose, told }
+}

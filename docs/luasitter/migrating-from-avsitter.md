@@ -56,6 +56,7 @@ For AVsitter1, the scripts are renamed from `AV...` to `LS...` (for example `AVs
 
 Second Life cuts chat messages at 1024 bytes. AVsitter's updater sends its item lists in one message, so with many items (about 25, or long item names) some items were never updated. The LuaSitter updater splits its messages to fit, and still works with the LSL updater in furniture already sold:
 
+- **Update** replaces only the props (objects) that changed. Props that are only in the furniture are kept. This needs `LS-update-sender` with the current `LS-update-receiver` in it. With the LSL sender, or an LSL receiver in the sender, the receiver deletes every prop in its prim before the sender gives its own: then put every prop the furniture needs in the sender.
 - `LS-update-sender` updates furniture with the LSL receiver fully.
 - `LS-update-receiver` answers in several messages only when one is not enough.
 - The original LSL **update-sender** still sends its own list in one message. With a long list of item names, the items after the cut are not updated. With a LuaSitter receiver that splits its answer, the LSL sender counts each part as a prim ("Found N prims") and may send the props more than once.

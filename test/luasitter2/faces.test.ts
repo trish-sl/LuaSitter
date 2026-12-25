@@ -1,7 +1,8 @@
 // [LS]faces (one script for every sitter): expression sequences, built-in expressions, [FACES], DUMP,
 // notecards (LSpos sitter N, AVpos, NAK fallback, too big for the memory).
 import { describe, it, expect } from 'vitest'
-import { buildFurniture, LS2_SCRIPTS, OWNER } from '../helpers/furniture.js'
+import { BUILT_IN_ANIMATION_LENGTHS } from '@rezless/vitest'
+import { buildFurniture, EXPRESSIONS, LS2_SCRIPTS, OWNER } from '../helpers/furniture.js'
 import type { Furniture, Avatar } from '../helpers/furniture.js'
 import { expressions, furniture, NAK, POSES, survive } from './_helpers.js'
 
@@ -140,6 +141,78 @@ describe('LuaSitter2 [LS]faces: sequences', () => {
 
 // The exact 90001 / 90002 streams of the sequence tick (negative last duration, an out-of-range
 // built-in number, " 2 ", "-" after "abc", "none" and a blank name, two sitters in the same second).
+describe('LuaSitter2 [LS]faces: built-in expressions end by themselves', () => {
+  // Second Life's built-in expressions are one-shots: express_smile ("8") plays 1.6 s and then leaves the
+  // avatar's animation list; starting it again while it plays does not lengthen it (rezless models
+  // both, with the lengths measured in Second Life). LuaSitter, as AVsitter, sends it once per step.
+  /** The most 0.1 s samples one run of express_smile can show (1.6 s, so 17). */
+  const LONGEST = Math.ceil(BUILT_IN_ANIMATION_LENGTHS.get('express_smile')! / 100) + 1
+
+  /** The runs (in 0.1 s samples) during which the avatar plays express_smile, over `ms` after the sit. */
+  function runs(f: Furniture, av: Avatar, ms: number): { from: number; length: number }[] {
+    const out: { from: number; length: number }[] = []
+    for (let i = 0; i < ms / 100; i++) {
+      if (f.playingBuiltIn(av).includes('express_smile')) {
+        const last = out.at(-1)
+        if (last && last.from + last.length === i) last.length++
+        else out.push({ from: i, length: 1 })
+      }
+      f.advance(100)
+    }
+    return out
+  }
+
+  it('with a duration longer than the expression, the face ends after 1.6 s and comes back when the sequence loops', async () => {
+    const f = await furniture(`${POSES}\nANIM Sit1|8|5`, { sitters: 1 })
+    const alice = f.avatar('Alice')
+    f.sit(alice)
+    const r = runs(f, alice, 7_000)
+    expect(r).toHaveLength(2) // the first step, and the step 5 s later
+    expect(r[1]!.length).toBeGreaterThanOrEqual(LONGEST - 2)
+    for (const run of r) expect(run.length).toBeLessThanOrEqual(LONGEST)
+    expect(r[1]!.from - (r[0]!.from + r[0]!.length)).toBeGreaterThanOrEqual(20) // seconds without it
+    expect(expressions(f, alice).filter((e) => e === '+express_smile')).toHaveLength(2)
+  })
+
+  it('a negative duration starts it again every second: it plays again after each 1.6 s run, with a 0.4 s gap', async () => {
+    const f = await furniture(`${POSES}\nANIM Sit1|8|-5`, { sitters: 1 })
+    const alice = f.avatar('Alice')
+    f.sit(alice)
+    const r = runs(f, alice, 7_000)
+    // the start a second into a run does not lengthen it; the next start, after the run ended, plays it again
+    expect(r.length).toBeGreaterThanOrEqual(3)
+    for (const run of r.slice(0, -1)) expect(run.length).toBeLessThanOrEqual(LONGEST)
+    expect(r[1]!.from - (r[0]!.from + r[0]!.length)).toBeLessThanOrEqual(5) // a gap of about 0.4 s
+  })
+
+  it('numbers 0 to 18 play the same expressions as in AVsitter, each a real built-in that ends by itself', async () => {
+    const f = await furniture(`${POSES}\nANIM Sit1|${EXPRESSIONS.map((_, i) => `${i}|3`).join('|')}`, { sitters: 1 })
+    const alice = f.avatar('Alice')
+    f.sit(alice)
+    const seen: string[] = []
+    let together = 0
+    for (let i = 0; i < EXPRESSIONS.length * 30 - 15; i++) { // 3 s each, up to the end of the last one
+      const now = f.playingBuiltIn(alice).filter((n) => n.startsWith('express_'))
+      together = Math.max(together, now.length)
+      if (now[0] && now[0] !== seen.at(-1)) seen.push(now[0])
+      f.advance(100)
+    }
+    expect(seen).toEqual(EXPRESSIONS)
+    expect(together).toBe(1) // each is over before the next one starts
+  })
+
+  it('stopping a built-in expression that has already ended (pose change) raises no error', async () => {
+    const f = await furniture(`${POSES}\nANIM Sit1|8|5`, { sitters: 1 })
+    const alice = f.avatar('Alice')
+    f.sit(alice)
+    f.settle(2_000)
+    expect(f.playingBuiltIn(alice)).not.toContain('express_smile')
+    f.click(alice, 'Sit2')
+    expect(expressions(f, alice)).toContain('-express_smile')
+    expect(f.allScripts().flatMap((s) => s.chat.filter((c) => c.channel === 2147483647))).toEqual([])
+  })
+})
+
 describe('[LS]faces: sequence streams', () => {
   async function chair(card: string, sitters = 1) {
     const sits = ['[LS]sit', ...Array.from({ length: sitters - 1 }, (_, i) => `[LS]sit ${i + 1}`)]

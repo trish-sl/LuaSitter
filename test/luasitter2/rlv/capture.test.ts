@@ -6,73 +6,13 @@
 // itself). The tests "with real relays" use a minimal RLV relay worn by the avatar and rezless's RLV
 // viewer (Firestorm RLVa profile), and check the restrictions on the captive's viewer.
 import { describe, it, expect } from 'vitest'
-import { loadLinkset } from '@rezless/vitest'
-import { buildFurniture, LS2_SCRIPTS, OWNER, REGION } from '../../helpers/furniture.js'
+import { buildFurniture, LS2_SCRIPTS, OWNER } from '../../helpers/furniture.js'
 import type { Furniture, Avatar } from '../../helpers/furniture.js'
-import { channelOf, hover, lastRlv, NAK, near, openControl, type Options, RELAY_CHANNEL, relayAnswers, relayConfirms, relayed, relaySource, rlv, rlvDialogs, rules, saidLocal } from './_helpers.js'
-
-const SEAT = (n: number) => `SITTER ${n}
-POSE Wait|wait
-POSE Dom1|dom
-POSE Sub1|sub
-POSE Other|other
-{Wait}<0,0.3,0.5><0,0,0>
-{Dom1}<0,0.3,0.5><0,0,0>
-{Sub1}<0,0.3,0.5><0,0,0>
-{Other}<0,0.3,0.5><0,0,0>`
-
-/** A pose notecard with RLV settings and one SITTER section per role. */
-const card = (settings: string, seats = 2) =>
-  [settings, ...Array.from({ length: seats }, (_, i) => SEAT(i))].join('\n')
-
-/**
- * [LS]sit per seat, [LS]root-RLV, [LS]root-control and [LS]root-security (touches go
- * through it, as in every RLV build). The avatars stand 2 m from the furniture, in
- * range of the relay search (20 m).
- */
-async function furniture(settings: string, opts: Options = {}) {
-  const seats = opts.seats ?? 2
-  const sits = ['[LS]sit', ...Array.from({ length: seats - 1 }, (_, i) => `[LS]sit ${i + 1}`)]
-  const f = await buildFurniture({
-    sources: LS2_SCRIPTS,
-    scripts: opts.scripts ?? [...sits, '[LS]root-RLV', '[LS]root-control', '[LS]root-security', ...(opts.extra ?? [])],
-    prims: seats,
-    notecards: { [opts.cardName ?? 'LSpos']: card(settings, seats) },
-    animations: ['wait', 'dom', 'sub', 'other'],
-  })
-  if (opts.nak) f.script('[LS]root-RLV').mock('llGetNotecardLineSync', () => NAK)
-  f.start()
-  return f
-}
+import { channelOf, hover, lastRlv, near, openControl, RELAY_CHANNEL, relayAnswers, relayConfirms, relayed, rlv, rlvDialogs, rules, saidLocal, SEAT, card, furniture, rlvAvatar, answer } from './_helpers.js'
 
 /** An avatar's attachment says something on a channel, without letting time pass (unlike f.say). */
 function hear(f: Furniture, av: Avatar, channel: number, message: string) {
   f.linkset.deliverChat({ channel, name: av.name, key: av.key, message })
-}
-
-let n = 0
-
-/** An avatar with an RLVa viewer, wearing `relays` relays, 2 m from the furniture. */
-async function rlvAvatar(f: Furniture, name: string, opts: { relays?: number; mode?: 'auto' | 'refuse' } = {}): Promise<Avatar> {
-  n += 1
-  const av = { key: `00000000-0000-0000-0000-0000000f${n.toString(16).padStart(4, '0')}`, name: `${name} Resident` }
-  f.world.addAvatar({
-    region: REGION, key: av.key, username: `${name.toLowerCase()}.resident`, name: av.name,
-    position: { x: 128, y: 126, z: 25 }, viewer: { profile: 'rlva' },
-  })
-  for (let i = 0; i < (opts.relays ?? 1); i++) {
-    const relay = await loadLinkset({
-      world: f.world,
-      region: REGION,
-      owner: av.key,
-      position: { x: 128, y: 126, z: 25 },
-      prims: [{ name: `Relay ${i + 1}`, scripts: [{ name: 'relay', source: { source: relaySource(opts.mode ?? 'auto'), filename: `rlv-relay-${opts.mode ?? 'auto'}.luau` } }] }],
-    })
-    relay.linkset.attachToAvatar(av.key, i === 0 ? 39 : 2) // neck, skull
-    relay.linkset.startAll()
-  }
-  f.settle(500)
-  return av
 }
 
 /** Press a button of the last [LS]root-RLV dialog of an avatar (startsWith for padded labels). */
@@ -273,6 +213,22 @@ describe('LuaSitter2 [LS]root-RLV capture by menu (relay search)', () => {
     expect(d.buttons).toEqual(['[SECURITY]'])
   })
 
+  it('an avatar who walks out of the 20 m search range is not asked; one who walks back in is', async () => {
+    const f = await furniture('ROLES D|S\nONSIT NONE')
+    const bob = f.avatar('Bob')
+    // Bob walks off 38 m (rezless 0.19: an avatar walked to a goal by its movement keys)
+    await f.walk(bob, { x: 128, y: 90, z: 25 })
+    f.touch(owner)
+    f.settle(2_000)
+    expect(relayed(f, bob).filter((c) => c.startsWith('@versionnew='))).toEqual([])
+    expect(relayed(f, owner).some((c) => c.startsWith('@versionnew='))).toBe(true) // the owner, nearby, is asked
+    // he walks back to 8 m: the next search asks him
+    await f.walk(bob, { x: 128, y: 120, z: 25 })
+    f.touch(owner)
+    f.settle(2_000)
+    expect(relayed(f, bob).some((c) => c.startsWith('@versionnew='))).toBe(true)
+  })
+
   it('no search without a submissive seat', async () => {
     const f = await furniture('ROLES D|D')
     near(f)
@@ -314,9 +270,15 @@ describe('LuaSitter2 [LS]root-RLV relay pings', () => {
     f.sit(bob)
     f.settle(5_000)
     relayConfirms(f, bob)
+    expect(f.playing(bob)).not.toEqual([])
     f.logOff(bob) // Bob logs off: he leaves the seat
     f.settle(2_000)
+    // the seat is freed for the plugins (90065) and his pose is gone (rezless 0.21: a logged-off
+    // avatar's animations stop, as in Second Life)
+    expect(f.linked().some((m) => m.num === 90065 && m.id === bob.key)).toBe(true)
+    expect(f.playing(bob)).toEqual([])
     f.logOn(bob)
+    expect(f.playing(bob)).toEqual([]) // he comes back standing, with no pose of the furniture
     f.say(bob, RELAY_CHANNEL, ping(f)) // back online, the relay asks the furniture
     expect(f.script('[LS]root-RLV').chat.some((c) => c.text.endsWith(',!pong'))).toBe(false)
     f.broadcast(90015, '', '')
@@ -521,5 +483,87 @@ POSE Sub1|sub
     expect(lastRlv(f, alice).message).toContain('Not captured.')
     openControl(f, carol, bob)
     expect(lastRlv(f, carol).message).not.toContain('this item is locked by')
+  })
+})
+
+describe('[LS]root-RLV: captures after a reset, a stand or an expired timelock', () => {
+  const load = (settings: string, seats = 2) => furniture(settings, { seats })
+
+  it('after the notecard is saved with avatars seated, a capture is confirmed and can be released', async () => {
+    const f = await load('ROLES D|S\nONSIT NONE')
+    const alice = await rlvAvatar(f, 'Alice')
+    const bob = await rlvAvatar(f, 'Bob')
+    f.sit(alice, 1)
+    f.sit(bob, 2)
+    f.settle(3_000)
+    f.setNotecard('LSpos', card('ROLES D|S\nONSIT NONE', 2) + '\n')
+    f.settle(8_000)
+    openControl(f, alice, bob)
+    answer(f, alice, 'Capture')
+    f.settle(5_000)
+    expect(rules(f, bob)).toContain('unsit')
+    expect(saidLocal(f).join('|')).toContain('Bob Resident was captured!')
+    openControl(f, alice, bob)
+    answer(f, alice, 'Release')
+    f.settle(5_000)
+    expect(rules(f, bob)).toEqual([])
+  })
+
+  it('Capture in an old menu does nothing to an avatar who has stood up (FIX)', async () => {
+    const f = await load('ROLES D|S\nONSIT NONE')
+    const alice = await rlvAvatar(f, 'Alice')
+    const bob = await rlvAvatar(f, 'Bob')
+    f.sit(alice, 1)
+    f.sit(bob, 2)
+    f.settle(3_000)
+    openControl(f, alice, bob)
+    f.stand(bob)
+    f.settle(2_000)
+    answer(f, alice, 'Capture')
+    f.settle(5_000)
+    expect(rules(f, bob)).toEqual([])
+    expect(lastRlv(f, alice).message).toContain('Bob Resident is not sitting here')
+  })
+
+  it('a controller whose captive the timelock released can capture again (FIX)', async () => {
+    const f = await load('ROLES D|S|S\nONSIT NONE\nTIMELOCK 1', 3)
+    const alice = await rlvAvatar(f, 'Alice')
+    const bob = await rlvAvatar(f, 'Bob')
+    const carol = await rlvAvatar(f, 'Carol')
+    f.sit(alice, 1)
+    f.sit(bob, 2)
+    f.sit(carol, 3)
+    f.settle(3_000)
+    openControl(f, alice, bob)
+    answer(f, alice, 'Capture')
+    f.settle(3_000)
+    openControl(f, alice, bob)
+    answer(f, alice, 'Timelock')
+    if (lastRlv(f, alice).buttons.includes('Start')) answer(f, alice, 'Start')
+    f.settle(2_000)
+    openControl(f, alice, carol)
+    f.settle(70_000) // the timelock frees Bob; Carol's menu is still open
+    expect(rules(f, bob)).toEqual([])
+    answer(f, alice, 'Capture')
+    f.settle(5_000)
+    openControl(f, alice, carol)
+
+    expect(lastRlv(f, alice).message).not.toContain('this item is locked')
+    expect(lastRlv(f, alice).buttons).toContain('Release')
+  })
+
+  it('avatars whose names start alike get buttons of their own (FIX)', async () => {
+    const f = await load('ROLES D|S|S\nONSIT NONE', 3)
+    const alice = await rlvAvatar(f, 'Alice')
+    const one = await rlvAvatar(f, 'Christopherson')
+    const two = await rlvAvatar(f, 'Christophersen')
+    f.sit(alice, 1)
+    f.sit(one, 2)
+    f.sit(two, 3)
+    f.settle(3_000)
+    openControl(f, alice, alice)
+    const names = lastRlv(f, alice).buttons.filter((b) => b.startsWith('Chris'))
+    expect(names.length).toBe(2)
+    expect(new Set(names).size).toBe(2)
   })
 })

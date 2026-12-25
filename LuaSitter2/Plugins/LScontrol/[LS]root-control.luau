@@ -97,7 +97,7 @@ local function controller_menu(id: string)
     local count = ll.GetNumberOfPrims()
     local link_key = ll.GetLinkKey(count)
     while ll.GetAgentSize(link_key) ~= ZERO_VECTOR do
-        table.insert(SITTERS, tostring(link_key))
+        SITTERS[#SITTERS + 1] = tostring(link_key)
         count -= 1
         link_key = ll.GetLinkKey(count)
     end
@@ -115,7 +115,7 @@ local function controller_menu(id: string)
         SITTERS_MENUKEYS = {}
         for _, sitter in SITTERS do
             if sitter ~= NULL then
-                local name = ll.ReplaceSubString(ll.Key2Name(K(sitter)), " Resident", "", 0)
+                local name = (string.gsub(ll.Key2Name(K(sitter)), " Resident", ""))
                 local label = ll.GetSubString(name, 1, 12)
                 -- FIX: upstream showed two sitters whose names start alike with the same
                 -- button, and both opened the first one's menu: number the repeats
@@ -124,8 +124,8 @@ local function controller_menu(id: string)
                     k += 1
                     label = ll.GetSubString(name, 1, 10) .. " " .. tostring(k)
                 end
-                table.insert(menu_items, label)
-                table.insert(SITTERS_MENUKEYS, sitter)
+                menu_items[#menu_items + 1] = label
+                SITTERS_MENUKEYS[#SITTERS_MENUKEYS + 1] = sitter
             end
         end
         SITTERS_SHORTNAMES = menu_items -- not modified below (the page is a copy)
@@ -139,7 +139,7 @@ local function controller_menu(id: string)
             text = "RLV ▸ which avatar?\n\nChoose someone to open their RLV menu."
             if table.find(DESIGNATIONS_NOW, "S") and #SITTERS < #DESIGNATIONS_NOW then
                 text ..= "\nCapture new… = capture an avatar nearby who wears an RLV relay."
-                table.insert(fixed, CAPTURE_NEW)
+                fixed[#fixed + 1] = CAPTURE_NEW
             end
         end
         if #menu_items > 0 then
@@ -154,10 +154,10 @@ local function controller_menu(id: string)
                 controller_page %= (#menu_items + per - 1) // per
                 table.move(menu_items, controller_page * per + 1, math.min(controller_page * per + per, #menu_items), 1, buttons)
                 while #buttons < per do
-                    table.insert(buttons, " ")
+                    buttons[#buttons + 1] = " "
                 end
-                table.insert(fixed, PAGE_PREV)
-                table.insert(fixed, PAGE_NEXT)
+                fixed[#fixed + 1] = PAGE_PREV
+                fixed[#fixed + 1] = PAGE_NEXT
             else
                 table.move(menu_items, 1, #menu_items, 1, buttons)
                 controller_page = 0
@@ -185,7 +185,7 @@ LLEvents:on("link_message", function(_sender: number, num: number, msg: string, 
             dialog(text, {"Take Control", "[CANCEL]"}, id)
         end
     elseif num == 90206 then
-        DESIGNATIONS_NOW = ll.ParseStringKeepNulls(msg, {"|"}, {})
+        DESIGNATIONS_NOW = string.split(msg, "|")
     end
 end)
 

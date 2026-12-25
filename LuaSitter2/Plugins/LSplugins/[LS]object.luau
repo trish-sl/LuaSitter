@@ -172,11 +172,11 @@ local function enterPropState()
     if ll.GetLinkNumber() < 2 then
         if start <= -10000000 then
             local start_param = tostring(start)
-            prop_type = int(ll.GetSubString(start_param, -1, -1))
-            prop_point = int(ll.GetSubString(start_param, -3, -2))
-            prop_id = int(ll.GetSubString(start_param, -5, -4))
-            comm_channel = int(ll.GetSubString(start_param, 1, -6))
-            table.insert(listens, ll.Listen(comm_channel, "", NULL_KEY, ""))
+            prop_type = int(string.sub(start_param, -1, -1))
+            prop_point = int(string.sub(start_param, -3, -2))
+            prop_id = int(string.sub(start_param, -5, -4))
+            comm_channel = int(string.sub(start_param, 1, -6))
+            listens[#listens + 1] = ll.Listen(comm_channel, "", NULL_KEY, "")
             ll.Say(comm_channel, "REZ|" .. tostring(prop_id))
         end
     end
@@ -228,9 +228,9 @@ LLEvents:on("attach", function(id: uuid)
     if sid ~= "" and sid ~= NULL and touuid(sid) ~= nil then
         stopPermTimer()
         pending_permissions = false
-        table.insert(listens, ll.Listen(local_attach_channel, "", NULL_KEY, ""))
+        listens[#listens + 1] = ll.Listen(local_attach_channel, "", NULL_KEY, "")
         ll.Say(comm_channel, "ATTACHED|" .. tostring(prop_id))
-        ll.Say(local_attach_channel, "LOCAT|" .. tostring(ll.GetAttached()))
+        ll.Say(local_attach_channel, "LOCAT|" .. ll.GetAttached())
         if experience_denied_reason == XP_ERROR_NOT_PERMITTED_LAND then
             if tostring(ll.GetOwner()) == originalowner then
                 local details = ll.GetExperienceDetails(NULL_KEY)
@@ -248,7 +248,7 @@ LLEvents:on("run_time_permissions", function(permissions: number)
     if not inPropState then
         return
     end
-    if bit32.band(permissions, PERMISSION_ATTACH) ~= 0 then
+    if bit32.btest(permissions, PERMISSION_ATTACH) then
         attachOrDetach()
     else
         sayDerezAndDie()

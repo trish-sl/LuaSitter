@@ -46,12 +46,12 @@ local function K(s: string?): uuid
     return touuid(s or "") or NULL_KEY
 end
 
-local function int(v: any): number
-    return tonumber(string.match(tostring(v or ""), "^%s*([-+]?%d+)")) or 0
+local function trim(s: string): string
+    return string.match(s, "^%s*(.*%S)") or ""
 end
 
-local function split(s: string, sep: string): {string}
-    return ll.ParseStringKeepNulls(s, {sep}, {})
+local function int(v: any): number
+    return tonumber(string.match(tostring(v or ""), "^%s*([-+]?%d+)")) or 0
 end
 
 local timerFn: any = nil
@@ -82,26 +82,26 @@ local function onTimer()
 end
 
 local function parseLine(data: string): boolean
-    if ll.StringTrim(ll.ToLower(data), STRING_TRIM) == "end" then
+    if trim(string.lower(data)) == "end" then
         return true
     end
-    data = ll.StringTrim(data, STRING_TRIM)
+    data = trim(data)
     local command, rest
     local sp = string.find(data, " ", 1, true)
     if sp then
         command = string.sub(data, 1, sp - 1)
         rest = string.sub(data, sp + 1)
     else
-        command = ll.GetSubString(data, 1, -2) -- LSL quirk: llGetSubString(data, 0, -2)
+        command = string.sub(data, 1, -2) -- LSL quirk: llGetSubString(data, 0, -2)
         rest = data
     end
-    local parts = ll.ParseStringKeepNulls(rest, {" | ", " |", "| ", "|"}, {})
+    local parts = string.split((string.gsub(rest, " ?| ?", "|")), "|")
     if command == "TIMER" then
         TIMER_DEFAULT = int(parts[1])
     elseif command == "DEBUG" then
         DEBUG = int(parts[1])
     elseif command == "XCITE" then
-        local key = ll.StringTrim(parts[1] or "", STRING_TRIM) .. "|" .. (parts[2] or "")
+        local key = trim(parts[1] or "") .. "|" .. (parts[2] or "")
         setting_count += 1
         if SETTINGS[key] == nil then
             SETTINGS[key] = {
@@ -114,12 +114,12 @@ local function parseLine(data: string): boolean
 end
 
 LLEvents:on("changed", function(change: number)
-    if bit32.band(change, CHANGED_INVENTORY) ~= 0 then
+    if bit32.btest(change, CHANGED_INVENTORY) then
         if settingsCardSig() ~= notecard_key then
             ll.ResetScript()
         end
     end
-    if bit32.band(change, CHANGED_LINK) ~= 0 then
+    if bit32.btest(change, CHANGED_LINK) then
         if ll.GetAgentSize(ll.GetLinkKey(ll.GetNumberOfPrims())) == ZERO_VECTOR then
             TIMERS = {}
         end
@@ -158,10 +158,10 @@ LLEvents:on("link_message", function(sender: number, num: number, msg: string, i
     if TIMER_DEFAULT > 0 then
         timerFn = LLTimers:every(TIMER_DEFAULT, onTimer)
     end
-    local data = split(msg, "|")
+    local data = string.split(msg, "|")
     local sitter = tostring(int(data[1]))
     local CURRENT_POSE = data[2] or ""
-    SITTERS = split(data[5] or "", "@")
+    SITTERS = string.split(data[5] or "", "@")
     -- FIX: upstream never looked up "*|<sitter>", so a line such as "XCITE *|1|5|90"
     -- (documented in the example notecard as the default for sitter 1's poses) was
     -- ignored and "*|*" applied. A pose's own line still wins over it.
@@ -183,17 +183,17 @@ LLEvents:on("link_message", function(sender: number, num: number, msg: string, i
         end
         ll.MessageLinked(LINK_SET, 20014, name, "")
     end
-    local c = split(s.commands, "|")
-    table.insert(TIMERS, { id = id, text = prefix .. (c[1] or "") .. "|" .. (c[2] or "") .. "||" .. (c[4] or "") })
+    local c = string.split(s.commands, "|")
+    TIMERS[#TIMERS + 1] = { id = id, text = prefix .. (c[1] or "") .. "|" .. (c[2] or "") .. "||" .. (c[4] or "") }
     -- /0, /1 ... -> first name of that sitter
     local say = s.commands
     -- FIX: upstream replaced "/1" before "/10": replace from the highest number down
     for i = #SITTERS, 1, -1 do
-        local sitter_name = ll.ParseString2List(ll.Key2Name(K(SITTERS[i])), {" "}, {})[1] or ""
+        local sitter_name = string.match(ll.Key2Name(K(SITTERS[i])), "[^ ]+") or ""
         if sitter_name == "" then
             sitter_name = "(nobody)"
         end
-        say = ll.ReplaceSubString(say, "/" .. tostring(i - 1), sitter_name, 0)
+        say = table.concat(string.split(say, "/" .. (i - 1)), sitter_name)
     end
     local commands = prefix .. say
     ll.MessageLinked(LINK_SET, 20001, commands, NULL)
@@ -212,34 +212,25 @@ if ll.GetInventoryType(notecard_name) == INVENTORY_NOTECARD then
     local handler: any = nil
     local function finish()
         LLEvents:off("dataserver", handler) -- (set before the first line is read)
-        Out(0, tostring(setting_count) .. " items Ready, Mem=" .. tostring(ll.GetFreeMemory()))
+        Out(0, setting_count .. " items Ready, Mem=" .. ll.GetFreeMemory())
     end
-    local function pump()
-        while true do
-            local data = ll.GetNotecardLineSync(notecard_name, lineNo)
-            if data == NAK then
-                query = ll.GetNotecardLine(notecard_name, lineNo)
-                return
-            elseif data == EOF or parseLine(data) then
+    local function read(data: string)
+        while data ~= NAK do
+            if data == EOF or parseLine(data) then
                 finish()
                 return
             end
             lineNo += 1
+            data = ll.GetNotecardLineSync(notecard_name, lineNo)
         end
+        query = ll.GetNotecardLine(notecard_name, lineNo)
     end
     handler = LLEvents:on("dataserver", function(qid: uuid, data: string)
-        if qid ~= query then
-            return
+        if qid == query then
+            read(data)
         end
-        query = nil
-        if data == EOF or parseLine(data) then
-            finish()
-            return
-        end
-        lineNo += 1
-        pump()
     end)
-    pump()
+    read(ll.GetNotecardLineSync(notecard_name, lineNo))
 else
     Out(0, "Notecard \"" .. notecard_name .. "\" not found.")
 end

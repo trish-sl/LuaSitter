@@ -3,25 +3,7 @@
 import { describe, it, expect } from 'vitest'
 import { buildFurniture, LS2_SCRIPTS } from '../../helpers/furniture.js'
 import type { Avatar, Furniture } from '../../helpers/furniture.js'
-import { debugChat, plugin, poses, problems, wa } from './_helpers.js'
-
-/** n sitters, each with SYNC Hug (hug_N) first, then POSE Relax (relax_N). */
-function card(n: number): string {
-  const lines: string[] = []
-  for (let i = 0; i < n; i++) {
-    lines.push(`SITTER ${i}|Seat${i}`, `SYNC Hug|hug_${i}`, `POSE Relax|relax_${i}`,
-      `{Hug}<${i},0,0.5><0,0,0>`, `{Relax}<${i},0,0.5><0,0,90>`)
-  }
-  return lines.join('\n')
-}
-
-function anims(n: number): string[] {
-  const a: string[] = []
-  for (let i = 0; i < n; i++) a.push(`hug_${i}`, `relax_${i}`)
-  return a
-}
-
-let n = 0
+import { debugChat, plugin, poses, problems, wa, card, anims, seatCard } from './_helpers.js'
 
 interface Opts { scripts?: string[]; prims?: number; descs?: string[]; seed?: [string, string][]; extra?: string[] }
 
@@ -37,13 +19,6 @@ async function build(card: string, opts: Opts = {}): Promise<Furniture> {
   if (opts.seed) f.script('[LS]sit').seedLinksetData(opts.seed.map(([k, v]) => [k, { value: v }]))
   f.start()
   return f
-}
-
-/** n "[LS]sit" copies, one prim each; seat i plays Sit|anim(i+1). */
-function seatCard(n: number, head = ''): string {
-  const lines: string[] = head ? [head] : []
-  for (let i = 0; i < n; i++) lines.push(`SITTER ${i}|Seat${i}`, `POSE Sit|anim${i + 1}`, `{Sit}<${i},0,0.5><0,0,0>`)
-  return lines.join('\n')
 }
 
 function seats(n: number, opts: Opts & { head?: string } = {}): Promise<Furniture> {

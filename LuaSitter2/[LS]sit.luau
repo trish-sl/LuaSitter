@@ -82,6 +82,11 @@
     sitter without a pose (upstream too): seats given out by a sit or a swap are kept in
     COMING until their 90070, used by the next swap, counted as taken by the next sit and
     listed in 90045 (whose sitter list was a frame older than AVsitter's after a swap).
+  * FIX: menu choices (90100 / 90101: "Harder >>", "<< Softer", [HELPER], [ADJUST]) count only
+    from this prim: with sit-script sets in several prims they changed every set.
+  * FIX: the animation sequence of a sitter goes on when another sitter stands up.
+  * FIX: the adjust dialog of a sitter who swapped seats no longer moves the new sitter.
+  * FIX: a pose or submenu added before the current pose no longer shifts the current pose.
   * Positions with text after a number ("<0,0,0.6x>", "<0,0,45deg>") are read as LSL's
     (vector) cast reads them, as in AVsitter.
   * 90055 / 90056 / DUMP vectors are written as AVsitter writes list elements (6 decimals),
@@ -126,17 +131,16 @@ local function isKey(s: string?): boolean
     return s ~= nil and s ~= "" and s ~= NULL and touuid(s) ~= nil
 end
 
-local function int(v: any): number
-    if type(v) == "number" then
-        return if v >= 0 then math.floor(v) else math.ceil(v)
+local function int(s: string): number
+    local n = tonumber(string.match(s, "^%s*([-+]?%d+)")) or 0
+    if n == 0 and #s > 2 then -- "0x1F": hexadecimal
+        local sign, hex = string.match(s, "^%s*([-+]?)0[xX](%x+)")
+        if hex then
+            n = tonumber(hex, 16) or 0
+            return if sign == "-" then -n else n
+        end
     end
-    local s = tostring(v or "")
-    local sign, hex = string.match(s, "^%s*([-+]?)0[xX](%x+)")
-    if hex then
-        local n = tonumber(hex, 16) or 0
-        return if sign == "-" then -n else n
-    end
-    return tonumber(string.match(s, "^%s*([-+]?%d+)")) or 0
+    return n
 end
 
 -- vec: reads a value the way LSL's (vector) cast does (ZERO_VECTOR when that gives no vector).
@@ -183,25 +187,14 @@ local function contains(s: string, p: string): boolean
     return string.find(s, p, 1, true) ~= nil
 end
 
-local function split(s: string, sep: string): { string }
-    return ll.ParseStringKeepNulls(s, { sep }, {})
-end
-
 local function trim(s: string): string
-    return ll.StringTrim(s, STRING_TRIM)
+    return string.match(s, "^%s*(.*%S)") or ""
 end
 
 -- LSL-style element access on a Lua array using a 0-based index (negative = from end,
 -- out of range = ""). Used for the menu lists so the upstream index logic is kept intact.
-local function at(t: { any }, i: number): string
-    if i < 0 then
-        i = #t + i
-    end
-    local v = t[i + 1]
-    if v == nil then
-        return ""
-    end
-    return tostring(v)
+local function at(t: { string }, i: number): string
+    return t[if i < 0 then #t + i + 1 else i + 1] or ""
 end
 
 -- 0-based llListFindList for a single string, -1 when missing
@@ -210,13 +203,11 @@ local function find0(t: { any }, v: any): number
     return if i then i - 1 else -1
 end
 
-local function orderButtons(b: { string }): { string }
+local function orderButtons(b: {string}): {string}
+    -- rows of 3 from the end (the last 12 buttons at most), top row first
     local out = {}
-    local n = #b
-    for _, r in { { n - 2, n }, { n - 5, n - 3 }, { n - 8, n - 6 }, { n - 11, n - 9 } } do
-        for i = math.max(r[1], 1), r[2] do
-            table.insert(out, b[i])
-        end
+    for last = #b, #b - 9, -3 do
+        table.move(b, math.max(last - 2, 1), last, #out + 1, out)
     end
     return out
 end
@@ -236,10 +227,6 @@ local oldLabels: { [string]: string } = {}
 local adjLabels: { [string]: string } = {} -- (adjust menu)
 local function fitLabels(items: { string }, labelOf: { [string]: string }): { string }
     table.clear(labelOf)
-    local seen: { [string]: boolean } = {}
-    for _, t in items do
-        seen[t] = true
-    end
     for j, t in items do
         if #t > 24 then
             local n, k, lbl = 24, 0, ""
@@ -250,8 +237,7 @@ local function fitLabels(items: { string }, labelOf: { [string]: string }): { st
                 lbl = string.sub(t, 1, n) .. (if k > 0 then "~" .. k else "")
                 k += 1
                 n = 24 - 1 - #tostring(k)
-            until not seen[lbl]
-            seen[lbl] = true
+            until not table.find(items, lbl)
             labelOf[lbl] = t
             items[j] = lbl
         end
@@ -276,7 +262,7 @@ local function agentPresent(k: string): boolean
 end
 
 local function hasAnimPerm(): boolean
-    return bit32.band(ll.GetPermissions(), PERMISSION_TRIGGER_ANIMATION) ~= 0
+    return bit32.btest(ll.GetPermissions(), PERMISSION_TRIGGER_ANIMATION)
 end
 
 local function sendLinked(link: number, n: number, msg: any, id: any)
@@ -297,9 +283,9 @@ end
 local scriptName = ll.GetScriptName()
 local SC = 0 -- script channel: N of "[LS]sit N" (0 for "[LS]sit")
 do
-    local sp = ll.SubStringIndex(scriptName, " ")
+    local sp = string.find(scriptName, " ", 1, true)
     if sp then
-        SC = int(ll.GetSubString(scriptName, sp, -1))
+        SC = int(string.sub(scriptName, sp))
     end
 end
 local SCS = tostring(SC) -- SC as text
@@ -381,6 +367,7 @@ local original_my_sittarget = 0
 local SITTERS_SITTARGETS: { number } = {}
 local ORIGINAL_SITTERS_SITTARGETS: { number } = {}
 local has_security = false
+local asked = 0 -- (ll.GetTime) when has_security was last cleared; the answer takes some frames
 local has_texture = false
 local has_faces = false             -- this sitter has ANIM (facial expression) lines
 local RLVDesignations = ""
@@ -415,6 +402,7 @@ local menu_page = 0
 local animation_menu: (number) -> number
 local adopt: () -> ()
 local loaded = false   -- the notecard(s) are read
+local adopting = false -- the next sitter taken on was seated before the script started
 local adopted = false  -- avatars seated before the script started were taken on
 local swapPartner = -1 -- the other seat of a swap, until it took its new sitter (90070)
 
@@ -451,7 +439,7 @@ end
 local pendingStops: { { string } } = {}
 local function stopOldAnimLater(old: string, delay: number)
     local rec = { old, MY_SITTER }
-    table.insert(pendingStops, rec)
+    pendingStops[#pendingStops + 1] = rec
     LLTimers:once(delay, function()
         local p = table.find(pendingStops, rec)
         if not p then
@@ -522,7 +510,7 @@ end
 -- sit targets
 --------------------------------------------------------------------------------
 local function descAllowsSitTarget(desc: string): boolean
-    return desc ~= "-1" and ll.GetSubString(desc, -3, -1) ~= "#-1"
+    return desc ~= "-1" and string.sub(desc, -3, -1) ~= "#-1"
 end
 
 local function wipe_sit_targets()
@@ -571,6 +559,7 @@ end
 
 local function prep()
     has_security = false
+    asked = ll.GetTime()
     has_texture = false
     if SC == 0 then
         sendLinked(LINK_SET, 90201, "", "") -- 90201=ask for info about plugins
@@ -598,12 +587,12 @@ local function sittargets()
         end
         for i = 1, prims do
             local desc = primDesc(i)
-            local hash = ll.SubStringIndex(desc, "#")
-            if hash then
-                desc = ll.GetSubString(desc, hash + 1, -1)
+            local hash = string.find(desc, "#", 1, true)
+            if hash and hash < #desc then
+                desc = string.sub(desc, hash + 1)
             end
             if desc ~= "-1" then
-                local data = split(desc, "-")
+                local data = string.split(desc, "-")
                 -- (two integers; upstream allowed leading zeros)
                 if #data == 2 and string.match(data[1], "^%d+$") and string.match(data[2], "^%d+$") then
                     if int(data[1]) == SET then
@@ -721,11 +710,13 @@ end
 
 -- split_sequence: CURRENT_ANIMATION_SEQUENCE already split (else it is split here)
 local function update_current_anim_name(split_sequence: { string }?)
-    local sequence = split_sequence or split(CURRENT_ANIMATION_SEQUENCE, SEP)
+    local sequence = split_sequence or string.split(CURRENT_ANIMATION_SEQUENCE, SEP)
     CURRENT_ANIMATION_FILENAME = at(sequence, SEQUENCE_POINTER)
-    local speed_text = at({ "", "+", "-" }, speed_index)
-    if ll.GetInventoryType(CURRENT_ANIMATION_FILENAME .. speed_text) == INVENTORY_ANIMATION then
-        CURRENT_ANIMATION_FILENAME ..= speed_text
+    if speed_index ~= 0 then -- the "+" (harder) or "-" (softer) animation, if there is one
+        local variant = CURRENT_ANIMATION_FILENAME .. (if speed_index > 0 then "+" else "-")
+        if ll.GetInventoryType(variant) == INVENTORY_ANIMATION then
+            CURRENT_ANIMATION_FILENAME = variant
+        end
     end
     -- the step's seconds, read as LSL's (float) cast does
     local s = at(sequence, SEQUENCE_POINTER + 1)
@@ -734,7 +725,7 @@ end
 
 onSequenceTimer = function()
     SEQUENCE_POINTER += 2
-    local sequence = split(CURRENT_ANIMATION_SEQUENCE, SEP)
+    local sequence = string.split(CURRENT_ANIMATION_SEQUENCE, SEP)
     local entry = at(sequence, SEQUENCE_POINTER)
     if SEQUENCE_POINTER >= #sequence or entry == "M" or entry == "F" then
         SEQUENCE_POINTER = 0
@@ -830,9 +821,8 @@ local function send_anim_info(broadcast: boolean)
     local idx = if ANIM_INDEX < 0 then #MENU_LIST + ANIM_INDEX + 1 else ANIM_INDEX + 1
     local pos = vec(POS_LIST[idx])
     local rotv = vec(ROT_LIST[idx])
-    sendLinked(LINK_THIS, 90055, SC, table.concat({
-        pose, data, vstr(POS_LIST[idx] or ""), vstr(ROT_LIST[idx] or ""), if broadcast then "1" else "0", speed_index,
-    } :: { any }, "|"))
+    sendLinked(LINK_THIS, 90055, SC, pose .. "|" .. data .. "|" .. vstr(POS_LIST[idx] or "") .. "|" .. vstr(ROT_LIST[idx] or "")
+        .. (if broadcast then "|1|" else "|0|") .. speed_index)
     OLD_POSE_NAME = CURRENT_POSE_NAME
     CURRENT_POSE_NAME = pose
     OLD_ANIMATION_FILENAME = CURRENT_ANIMATION_FILENAME
@@ -858,7 +848,7 @@ local function send_anim_info(broadcast: boolean)
         CURRENT_ROTATION += c.rot
         -- most recently used goes last
         table.remove(CUSTOMS, ci)
-        table.insert(CUSTOMS, c)
+        CUSTOMS[#CUSTOMS + 1] = c
     end
     if hasAnimPerm() and agentPresent(MY_SITTER) then
         if broadcast then
@@ -874,10 +864,8 @@ local function send_anim_info(broadcast: boolean)
                 old_sync = OLD_POSE_NAME
             end
             -- 90045=broadcast info about the pose playing
-            sendLinked(LINK_SET, 90045, table.concat({
-                SCS, posename, CURRENT_ANIMATION_SEQUENCE, SET,
-                table.concat(occupants(), "@"), old_sync, is_sync,
-            } :: { any }, "|"), MY_SITTER)
+            sendLinked(LINK_SET, 90045, SCS .. "|" .. posename .. "|" .. CURRENT_ANIMATION_SEQUENCE .. "|" .. SET .. "|"
+                .. table.concat(occupants(), "@") .. "|" .. old_sync .. "|" .. is_sync, MY_SITTER)
         end
         if HASKEYFRAME ~= 0 then
             sit_using_prim_params()
@@ -931,28 +919,28 @@ end
 local function options_menu()
     local items = {}
     if has_texture then
-        table.insert(items, "[TEXTURE]")
+        items[#items + 1] = "[TEXTURE]"
     end
     -- only when this sitter actually has facial expressions defined
     if has_faces then
         for _, s in expression_scripts do
             if hasScript(s) then
-                table.insert(items, "[FACES]")
+                items[#items + 1] = "[FACES]"
                 break
             end
         end
     end
     if has_security then
-        table.insert(items, "[SECURITY]")
+        items[#items + 1] = "[SECURITY]"
     end
     for i = 1, #ADJUST_MENU, 2 do
-        table.insert(items, ADJUST_MENU[i])
+        items[#items + 1] = ADJUST_MENU[i]
     end
     -- (a helper object in the inventory)
     for _, h in helper_objects do
         if ll.GetInventoryType(h) == INVENTORY_OBJECT then
             if hasScript(adjust_script) then
-                table.insert(items, "[HELPER]")
+                items[#items + 1] = "[HELPER]"
             end
             break
         end
@@ -961,9 +949,18 @@ local function options_menu()
         adjust_pose_menu()
         return
     end
-    table.insert(items, "[POSE]")
+    items[#items + 1] = "[POSE]"
     table.insert(items, 1, "[BACK]")
     adj_dialog("Adjust:", items)
+end
+
+-- (1-based) where the menu section that entry i is in ends: the next submenu ("M:..."), or
+-- just past the list
+local function sectionEnd(i: number): number
+    while i <= #MENU_LIST and string.sub(MENU_LIST[i], 1, 2) ~= "M:" do
+        i += 1
+    end
+    return i
 end
 
 animation_menu = function(animation_menu_function: number): number
@@ -987,12 +984,11 @@ animation_menu = function(animation_menu_function: number): number
     elseif #SITTERS > 1 then
         menu ..= "[Sitter " .. SCS .. "]"
     end
-    local animation_file = at(split(at(DATA_LIST, ANIM_INDEX), SEP), 0)
     local current_pose_name = ""
     if FIRST_INDEX ~= -1 then
         current_pose_name = at(MENU_LIST, ANIM_INDEX)
         menu ..= " [" .. at(ll.ParseString2List(current_pose_name, { "P:" }, {}), 0)
-        if ll.GetInventoryType(animation_file .. "+") == INVENTORY_ANIMATION then
+        if ll.GetInventoryType(at(string.split(at(DATA_LIST, ANIM_INDEX), SEP), 0) .. "+") == INVENTORY_ANIMATION then
             if speed_index < 0 then
                 menu ..= ", Soft"
             elseif speed_index > 0 then
@@ -1001,85 +997,72 @@ animation_menu = function(animation_menu_function: number): number
         end
         menu ..= "]"
     end
-    local total_items = 0
-    local i = current_menu + 1
-    while i < #MENU_LIST and not startsWith(MENU_LIST[i + 1], "M:") do
-        total_items += 1
-        i += 1
-    end
-    local items0: { string } = {}
+    local menu_end = sectionEnd(current_menu + 2)
+    local total_items = menu_end - current_menu - 2
+    local items: { string } = {} -- first the buttons above the poses
     local items2: { string } = {}
     if current_menu ~= -1 or hasScript(select_script) then
-        table.insert(items0, "[BACK]")
+        items[#items + 1] = "[BACK]"
     end
     local submenu_info = ""
     if current_menu ~= -1 then
         submenu_info = at(DATA_LIST, current_menu)
     end
     if helper_mode then
-        table.insert(items2, "[NEW]")
+        items2[#items2 + 1] = "[NEW]"
         if current_pose_name ~= "" then
-            table.insert(items2, "[DUMP]")
-            table.insert(items2, "[SAVE]")
+            items2[#items2 + 1] = "[DUMP]"
+            items2[#items2 + 1] = "[SAVE]"
         end
     elseif contains(submenu_info, "V") then
-        table.insert(items0, "<< Softer")
-        table.insert(items0, "Harder >>")
+        items[#items + 1] = "<< Softer"
+        items[#items + 1] = "Harder >>"
     end
     local amenu = bit32.band(AMENU, 3)
     if amenu == 2 or (amenu == 1 and current_menu == -1) or contains(submenu_info, "A") then
         if not (OLD_HELPER_METHOD ~= 0 and helper_mode) then
-            table.insert(items2, "[ADJUST]")
+            items2[#items2 + 1] = "[ADJUST]"
         end
     end
     if not startsWith(onSit, "ASK")
         and ((current_menu == -1 and SWAP == 1) or SWAP == 2 or contains(submenu_info, "S"))
         and (#SITTERS > 1 and not hasScript(select_script))
     then
-        table.insert(items2, "[SWAP]")
+        items2[#items2 + 1] = "[SWAP]"
     end
     if current_menu == -1 then
         if has_RLV ~= 0 and (ll.GetSubString(RLVDesignations, SC + 1, SC + 1) == "D" or CONTROLLER ~= MY_SITTER) then
-            table.insert(items2, "[STOP]")
+            items2[#items2 + 1] = "[STOP]"
             if not helper_mode then
-                table.insert(items2, RLV_BUTTON)
+                items2[#items2 + 1] = RLV_BUTTON
                 menu ..= "\n\nRLV ▸ = capture and RLV controls"
             end
             menu ..= "\n[STOP] = release everyone and stand up"
         end
     end
-    local items_per_page = 12 - #items2 - #items0
+    local items_per_page = 12 - #items2 - #items
     if items_per_page < total_items then
-        table.insert(items2, "[<<]")
-        table.insert(items2, "[>>]")
+        items2[#items2 + 1] = "[<<]"
+        items2[#items2 + 1] = "[>>]"
         items_per_page -= 2
     end
-    local items1: { string } = {}
-    i = current_menu + 1 + menu_page * items_per_page
-    local page_start = i
-    repeat
-        if i < #MENU_LIST then
-            local m = at(MENU_LIST, i)
-            if startsWith(m, "M:") then
-                break
-            end
-            local prefix = string.sub(m, 1, 2)
-            if prefix == "T:" or prefix == "P:" or prefix == "B:" then
-                -- (an empty pose name, "P:", stays the button "P:" on purpose: AVsitter's ""
-                -- button made llDialog refuse the whole menu)
-                table.insert(items1, ll.GetSubString(m, 3, -1))
-            else
-                table.insert(items1, m)
-            end
-        end
-        i += 1
-    until not (i < page_start + items_per_page)
-    if animation_menu_function == 1 then
+    if animation_menu_function == 1 then -- only the number of the last page
         return (total_items + items_per_page - 1) // items_per_page - 1
     end
+    local page_start = current_menu + 2 + menu_page * items_per_page
+    for i = page_start, math.min(page_start + items_per_page, menu_end) - 1 do
+        local m = MENU_LIST[i]
+        local prefix = string.sub(m, 1, 2)
+        -- (an empty pose name, "P:", stays the button "P:" on purpose: AVsitter's ""
+        -- button made llDialog refuse the whole menu)
+        if #m > 2 and (prefix == "T:" or prefix == "P:" or prefix == "B:") then
+            m = string.sub(m, 3)
+        end
+        items[#items + 1] = m
+    end
     if submenu_info == "V" then
-        while #items1 < items_per_page do
-            table.insert(items1, " ")
+        while #items + #items2 < 12 do
+            items[#items + 1] = " "
         end
     end
     if not isKey(CONTROLLER) then
@@ -1087,13 +1070,10 @@ animation_menu = function(animation_menu_function: number): number
     end
     ll.ListenRemove(menu_handle)
     menu_handle = ll.Listen(menu_channel, "", K(CONTROLLER), "")
-    local all = {}
-    table.move(items0, 1, #items0, 1, all)
-    table.move(items1, 1, #items1, #all + 1, all)
-    table.move(items2, 1, #items2, #all + 1, all)
+    table.move(items2, 1, #items2, #items + 1, items)
     oldLabels = menuLabels
     menuLabels = {}
-    ll.Dialog(K(CONTROLLER), menu, orderButtons(fitLabels(all, menuLabels)), menu_channel)
+    ll.Dialog(K(CONTROLLER), menu, orderButtons(fitLabels(items, menuLabels)), menu_channel)
     return 0
 end
 
@@ -1114,9 +1094,17 @@ local function addMenuItem(data: { string })
     local place_to_add = #MENU_LIST -- 0-based insert position
     if #data > 2 then
         -- added from the helper: insert at the end of the current (sub)menu
-        place_to_add = current_menu + 1
-        while place_to_add < #MENU_LIST and not startsWith(MENU_LIST[place_to_add + 1], "M:") do
-            place_to_add += 1
+        place_to_add = sectionEnd(current_menu + 2) - 1
+        -- FIX: the entries from here on move down one place; upstream kept the old indexes,
+        -- so the menu showed another entry as the pose and [SAVE] played it
+        if ANIM_INDEX >= place_to_add then
+            ANIM_INDEX += 1
+        end
+        if FIRST_INDEX >= place_to_add then
+            FIRST_INDEX += 1
+        end
+        if last_menu >= place_to_add then
+            last_menu += 1
         end
     end
     table.insert(MENU_LIST, place_to_add + 1, data[1] or "")
@@ -1178,11 +1166,11 @@ local function dump()
     } :: { any }, "|"), SC)
     local lines: { string } = {}
     for i = 1, #MENU_LIST do
-        table.insert(lines, "S:" .. MENU_LIST[i] .. "|" .. DATA_LIST[i])
+        lines[#lines + 1] = "S:" .. MENU_LIST[i] .. "|" .. DATA_LIST[i]
     end
     for i = 1, #MENU_LIST do
         if vec(POS_LIST[i]) ~= ZERO_VECTOR then
-            table.insert(lines, "{" .. MENU_LIST[i] .. "}" .. vstr(POS_LIST[i]) .. vstr(ROT_LIST[i]))
+            lines[#lines + 1] = "{" .. MENU_LIST[i] .. "}" .. vstr(POS_LIST[i]) .. vstr(ROT_LIST[i])
         end
     end
     local n = 0
@@ -1203,22 +1191,22 @@ end
 --------------------------------------------------------------------------------
 -- Parse one pose notecard line. `own` = true when reading this sitter's own "LSpos sitter N" card.
 local function parseLine(data: string, own: boolean)
-    local diamond = ll.SubStringIndex(data, "◆")
+    local diamond = string.find(data, "◆", 1, true)
     if diamond then
-        data = ll.GetSubString(data, diamond + 1, -1)
+        data = string.sub(data, diamond + #"◆")
     end
-    data = ll.StringTrim(data, STRING_TRIM_HEAD)
+    data = string.match(data, "^%s*(.*)") or ""
     local command, rest
-    local sp = ll.SubStringIndex(data, " ")
+    local sp = string.find(data, " ", 1, true)
     if sp then
-        command = ll.GetSubString(data, 1, sp - 1)
-        rest = ll.GetSubString(data, sp + 1, -1)
+        command = string.sub(data, 1, sp - 1)
+        rest = string.sub(data, sp + 1)
     else
         -- upstream quirk: llGetSubString(data, 0, -2) when there is no space
-        command = ll.GetSubString(data, 1, -2)
+        command = string.sub(data, 1, -2)
         rest = data
     end
-    local parts = ll.ParseStringKeepNulls(rest, { " | ", " |", "| ", "|" }, {})
+    local parts = string.split((string.gsub(rest, " ?| ?", "|")), "|")
     local part0 = trim(parts[1] or "")
     local part1 = ""
     if #parts > 1 then
@@ -1235,11 +1223,11 @@ local function parseLine(data: string, own: boolean)
         reading_notecard_section = false
         local g = parts[3]
         if g == "M" then
-            table.insert(GENDERS, 1)
+            GENDERS[#GENDERS + 1] = 1
         elseif g == "F" then
-            table.insert(GENDERS, 0)
+            GENDERS[#GENDERS + 1] = 0
         else
-            table.insert(GENDERS, -1)
+            GENDERS[#GENDERS + 1] = -1
         end
         if int(part0) == SC then
             -- FIX: with an own "LSpos sitter N" card, that card replaces this sitter's
@@ -1268,7 +1256,7 @@ local function parseLine(data: string, own: boolean)
         WARN = int(part0)
         return
     elseif command == "TEXT" then
-        CUSTOM_TEXT = ll.ReplaceSubString(part0, "\\n", "\n", 0)
+        CUSTOM_TEXT = (string.gsub(part0, "\\n", "\n"))
         return
     elseif command == "SWAP" then
         SWAP = int(part0)
@@ -1313,13 +1301,18 @@ local function parseLine(data: string, own: boolean)
         end
         return
     end
-    if ll.GetSubString(data, 1, 1) == "{" then
-        local close = ll.SubStringIndex(data, "}") or 0
+    if string.sub(data, 1, 1) == "{" then
+        local close = string.find(data, "}", 1, true) or 0
         -- FIX: upstream looked the {name} up uncut, but pose names are cut to 23
         -- characters (below), so a long name never got its position
-        local name = ll.GetSubString(trim(ll.GetSubString(data, 2, close - 1)), 1, 23)
-        local after = ll.GetSubString(data, close + 1, -1)
-        local vparts = split(ll.ReplaceSubString(after, " ", "", 0), "<")
+        local name = string.sub(data, 2, close - 1)
+        -- ("{" or "{}": the whole line, which is no pose name, as upstream)
+        name = trim(if name == "" then data else name)
+        if #name > 23 then
+            name = ll.GetSubString(name, 1, 23)
+        end
+        local after = string.sub(data, close + 1)
+        local vparts = string.split((string.gsub(after, " ", "")), "<")
         local pos = "<" .. (vparts[2] or "")
         local rotv = "<" .. (vparts[3] or "")
         if name == FIRST_POSENAME or "P:" .. name == FIRST_POSENAME then
@@ -1333,7 +1326,9 @@ local function parseLine(data: string, own: boolean)
         updatePosRot({ name, pos, rotv })
         return
     end
-    part0 = ll.GetSubString(part0, 1, 23)
+    if #part0 > 23 then
+        part0 = ll.GetSubString(part0, 1, 23)
+    end
     if command == "SEQUENCE" then
         command = "BUTTON" -- act as a button
         part1 = "90210" -- link code: trigger sequence
@@ -1377,13 +1372,6 @@ local function readNotecard(name: string, onLine: (string, number) -> (), onDone
     local lineNo = 1
     local query: uuid? = nil
     local handler: any = nil
-    local function finish()
-        if handler then
-            LLEvents:off("dataserver", handler)
-            handler = nil
-        end
-        onDone(lineNo - 1)
-    end
     -- FIX: upstream read on until the script crashed when the notecard was too big for
     -- its memory; stop reading (and say where) while there is still room to work.
     -- FIX: the reserve alone did not foresee the growth of the pose lists: when the count of
@@ -1397,7 +1385,7 @@ local function readNotecard(name: string, onLine: (string, number) -> (), onDone
     local function full(line: string): boolean
         local n = #MENU_LIST
         local grow = 0
-        if n >= 32 and bit32.band(n, n - 1) == 0 then
+        if n >= 32 and not bit32.btest(n, n - 1) then
             -- the command as parseLine takes it: after a "◆", leading blanks removed, up to
             -- the first space (no space: all but the last character)
             local d = line
@@ -1415,44 +1403,31 @@ local function readNotecard(name: string, onLine: (string, number) -> (), onDone
         end
         if ll.GetFreeMemory() < LOAD_RESERVE + grow then
             print(scriptName .. ": not enough memory: " .. name .. " was read up to line " .. lineNo - 1 .. ", the rest is ignored.")
-            finish()
             return true
         end
         return false
     end
-    local function pump()
-        while true do
-            local data = ll.GetNotecardLineSync(name, lineNo)
-            if data == NAK then
-                -- not cached by the simulator: classic async read of this line
-                query = ll.GetNotecardLine(name, lineNo)
-                return
-            elseif data == EOF then
-                finish()
-                return
-            elseif full(data) then
+    -- data = line lineNo; goes on with the next lines until one is not cached by the
+    -- simulator (NAK): that one is asked for and comes as a dataserver event
+    local function read(data: string)
+        while data ~= NAK do
+            if data == EOF or full(data) then
+                LLEvents:off("dataserver", handler)
+                onDone(lineNo - 1)
                 return
             end
             onLine(data, lineNo)
             lineNo += 1
+            data = ll.GetNotecardLineSync(name, lineNo)
         end
+        query = ll.GetNotecardLine(name, lineNo)
     end
     handler = LLEvents:on("dataserver", function(qid: uuid, data: string)
-        if qid ~= query then
-            return
+        if qid == query then
+            read(data)
         end
-        query = nil
-        if data == EOF then
-            finish()
-            return
-        elseif full(data) then
-            return
-        end
-        onLine(data, lineNo)
-        lineNo += 1
-        pump()
     end)
-    pump()
+    read(ll.GetNotecardLineSync(name, lineNo))
 end
 
 local function loadingFinished()
@@ -1470,18 +1445,24 @@ local function loadingFinished()
     loaded = true
     if SC ~= 0 then
         adopt() -- (copy 0 places its sit target on 90150 first, and adopts there)
+        if adopting or sitter_notecard ~= "" then
+            -- (copy 0 asks for all, but a copy with a notecard of its own resets alone or loads
+            -- later, and one with an avatar seated needs the answer before copy 0 is ready:
+            -- without it they gave menus past [LS]root-security)
+            sendLinked(LINK_SET, 90201, "", "")
+        end
     end
 end
 
 local function bodyShape(k: string): number
-    return int(ll.GetObjectDetails(K(k), { OBJECT_BODY_SHAPE_TYPE })[1] or 0)
+    local shape: number = ll.GetObjectDetails(K(k), { OBJECT_BODY_SHAPE_TYPE })[1] or 0
+    return if shape >= 0 then math.floor(shape) else math.ceil(shape)
 end
 
 local function sendSitInfo()
     -- 90056=anim info for a sitter that sat (so helpers know where to go)
-    sendLinked(LINK_THIS, 90056, SC, table.concat({
-        CURRENT_POSE_NAME, CURRENT_ANIMATION_SEQUENCE, vstr(CURRENT_POSITION), vstr(CURRENT_ROTATION),
-    }, "|"))
+    sendLinked(LINK_THIS, 90056, SC, CURRENT_POSE_NAME .. "|" .. CURRENT_ANIMATION_SEQUENCE
+        .. "|" .. vstr(CURRENT_POSITION) .. "|" .. vstr(CURRENT_ROTATION))
 end
 
 --------------------------------------------------------------------------------
@@ -1532,7 +1513,7 @@ local function addCustom(pose: string, who: string)
     while #CUSTOMS >= customs_cap and #CUSTOMS > 0 do
         table.remove(CUSTOMS, 1)
     end
-    table.insert(CUSTOMS, { pose = pose, who = who, pos = CURRENT_POSITION - DEFAULT_POSITION, rot = CURRENT_ROTATION - DEFAULT_ROTATION })
+    CUSTOMS[#CUSTOMS + 1] = { pose = pose, who = who, pos = CURRENT_POSITION - DEFAULT_POSITION, rot = CURRENT_ROTATION - DEFAULT_ROTATION }
 end
 
 -- [SAVE] / [THIS POSE]: keep the sitter's offset for the current pose
@@ -1557,10 +1538,10 @@ end
 local function onAdjustListen(id: string, msg: string)
     local ai = table.find(ADJUST_MENU, msg)
     if ai then
-        if id ~= MY_SITTER and bit32.band(AMENU, 4) == 0 then
+        if id ~= MY_SITTER and not bit32.btest(AMENU, 4) then
             id = id .. "|" .. MY_SITTER
         end
-        sendLinked(LINK_SET, int(ADJUST_MENU[ai + 1]), msg, id)
+        sendLinked(LINK_SET, int(ADJUST_MENU[ai + 1] or ""), msg, id)
         return
     end
     local index = table.find({ "Position", "Rotation", "X+", "Y+", "Z+", "X-", "Y-", "Z-", "0.05m", "0.25m", "0.01m", "5°", "25°", "1°" }, msg)
@@ -1659,7 +1640,7 @@ local function onMenuListen(id: string, msg: string)
         end
     end
     if index ~= -1 then
-        local button_data = split(at(DATA_LIST, index), SEP)
+        local button_data = string.split(at(DATA_LIST, index), SEP)
         if at(button_data, 1) ~= "" then
             msg = at(button_data, 1)
         end
@@ -1678,7 +1659,7 @@ local function onMenuListen(id: string, msg: string)
         sendLinked(LINK_SET, n, msg, id)
         -- LuaSitter: a "+" after the number (BUTTON Chains|90242+) keeps the menu open;
         -- the number is read as before (LSL's cast also ignores the "+")
-        if n ~= 90005 and string.sub(ll.StringTrim(at(button_data, 0), STRING_TRIM), -1) == "+" then
+        if n ~= 90005 and string.sub(trim(at(button_data, 0)), -1) == "+" then
             animation_menu(0)
         end
         return
@@ -1708,7 +1689,7 @@ local function onMenuListen(id: string, msg: string)
             current_menu = last_menu
             last_menu = -1
         else
-            current_menu = find0(MENU_LIST, "T:" .. ll.GetSubString(at(MENU_LIST, current_menu), 3, -1))
+            current_menu = find0(MENU_LIST, "T:" .. string.sub(at(MENU_LIST, current_menu), 3))
             if current_menu ~= -1 then
                 current_menu -= 1
                 while current_menu ~= -1 and not startsWith(MENU_LIST[current_menu + 1], "M:") do
@@ -1721,9 +1702,9 @@ local function onMenuListen(id: string, msg: string)
         if msg == RLV_BUTTON then
             msg = "Control..." -- the 90100 protocol name (LSL [AV]root-RLV understands it)
         end
-        sendLinked(LINK_SET, 90100, table.concat({ SCS, msg, MY_SITTER }, "|"), id)
+        sendLinked(LINK_SET, 90100, SCS .. "|" .. msg .. "|" .. MY_SITTER, id)
     else
-        sendLinked(LINK_SET, 90101, table.concat({ SCS, msg, CONTROLLER }, "|"), MY_SITTER)
+        sendLinked(LINK_SET, 90101, SCS .. "|" .. msg .. "|" .. CONTROLLER, MY_SITTER)
     end
 end
 
@@ -1753,6 +1734,9 @@ local function swapSitters(one: number, two: number, withMenu: boolean)
     local a, b = occupant(one), occupant(two)
     if one == SC or two == SC then
         end_sitter(false)
+        -- FIX: the [ADJUST] dialog of the sitter who leaves stayed live (upstream too) and
+        -- moved the new sitter
+        ll.ListenRemove(adj_handle)
         ll.LinksetDataDelete(seatRecord(SC)) -- (the new sitter is recorded when taken on)
         local other = if one == SC then b else a
         swapKey = other
@@ -1796,13 +1780,11 @@ local function step_pose(dir: number)
         s -= 1
     end
     local poses: { number } = {}
-    local i = s
-    while i < #MENU_LIST and not startsWith(MENU_LIST[i + 1], "M:") do
+    for i = s, sectionEnd(s + 1) - 2 do
         local prefix = string.sub(MENU_LIST[i + 1], 1, 2)
         if prefix ~= "T:" and prefix ~= "B:" then
-            table.insert(poses, i)
+            poses[#poses + 1] = i
         end
-        i += 1
     end
     if #poses == 0 then
         return
@@ -1835,7 +1817,7 @@ local function onLinkMessage(sender: number, n: number, msg: string, id: string)
                 local moves = if pos_rot_adjust_toggle
                     then { fwd = "Y+", back = "Y-", left = "Z+", right = "Z-", up = "X+", down = "X-" }
                     else { fwd = "X+", back = "X-", left = "Y+", right = "Y-", up = "Z+", down = "Z-" }
-                for _, key in split(msg, "|") do
+                for _, key in string.split(msg, "|") do
                     if key == "turnleft" or key == "turnright" then
                         nudge("Z", if key == "turnleft" then 1 else -1, 0.01, true)
                     else
@@ -1928,7 +1910,7 @@ local function onLinkMessage(sender: number, n: number, msg: string, id: string)
             if n == 90001 then
                 startAnim(msg)
                 if not o then
-                    table.insert(overlays, msg)
+                    overlays[#overlays + 1] = msg
                 end
             else
                 stopAnim(msg)
@@ -1938,7 +1920,7 @@ local function onLinkMessage(sender: number, n: number, msg: string, id: string)
             end
         end
         if n == 90101 then -- menu option chosen
-            local data = split(msg, "|")
+            local data = string.split(msg, "|")
             CONTROLLER = at(data, 2)
             local choice = at(data, 1)
             if choice == "[ADJUST]" then
@@ -1992,7 +1974,7 @@ local function onLinkMessage(sender: number, n: number, msg: string, id: string)
         return
     elseif n == 90045 then
         if sender == ll.GetLinkNumber() and (ETYPE == 1 or ETYPE == 2) then
-            local old_sync = at(split(msg, "|"), 5)
+            local old_sync = at(string.split(msg, "|"), 5)
             if old_sync ~= "" and at(MENU_LIST, ANIM_INDEX) == old_sync then
                 ANIM_INDEX = FIRST_INDEX
                 send_anim_info(true)
@@ -2000,7 +1982,7 @@ local function onLinkMessage(sender: number, n: number, msg: string, id: string)
         end
         return
     elseif n == 90004 or n == 90005 then
-        local data = split(id, "|")
+        local data = string.split(id, "|")
         if MY_SITTER ~= "" and at(data, -1) == MY_SITTER then
             CONTROLLER = at(data, 0)
             local index = find0(MENU_LIST, "M:" .. msg .. "*")
@@ -2017,9 +1999,13 @@ local function onLinkMessage(sender: number, n: number, msg: string, id: string)
         end
         return
     elseif n == 90100 or n == 90101 then
-        local data = split(msg, "|")
+        local data = string.split(msg, "|")
         local choice = at(data, 1)
-        if choice == "[HELPER]" then
+        if sender ~= ll.GetLinkNumber() then
+            -- FIX: upstream took a menu choice from any prim: with sit-script sets in
+            -- several prims, Harder / Softer, [HELPER] and [ADJUST] acted on every set
+            return
+        elseif choice == "[HELPER]" then
             menu_page = 0
             helper_mode = not helper_mode
             if at(data, 2) == MY_SITTER and OLD_HELPER_METHOD == 0 then
@@ -2040,7 +2026,7 @@ local function onLinkMessage(sender: number, n: number, msg: string, id: string)
 
     -- messages for this sitter's copy (msg = its number)
     if (n == 90065 or n == 90300 or n == 90301 or n == 90172 or n == 90020 or n == 90057) and int(msg) == SC then
-        local data = split(id, "|")
+        local data = string.split(id, "|")
         if n == 90065 then
             if sender == ll.GetLinkNumber() then
                 CONTROLLER = ""
@@ -2097,7 +2083,7 @@ local function seatAvatars(adopt: boolean): boolean
         local i = ll.GetNumberOfPrims()
         local lk = ll.GetLinkKey(i)
         while ll.GetAgentSize(lk) ~= ZERO_VECTOR do
-            table.insert(avprims, tostring(lk))
+            avprims[#avprims + 1] = tostring(lk)
             i -= 1
             lk = ll.GetLinkKey(i)
         end
@@ -2106,7 +2092,11 @@ local function seatAvatars(adopt: boolean): boolean
         for s = 0, #SITTERS - 1 do
             local sk = at(SITTERS, s)
             if sk ~= "" and not table.find(avprims, sk) then
-                setSequenceTimer(0)
+                -- FIX: upstream stopped the animation sequence of every seat when any sitter
+                -- stood up (the others froze on the step they were at); only this seat's own
+                if s == SC or at(SITTERS, SC) == "" then
+                    setSequenceTimer(0)
+                end
                 stood = true
                 -- FIX: upstream tested (integer)CURRENT_ANIMATION_FILENAME here; stopAnim
                 -- (in release_sitter) skips an empty animation name instead
@@ -2186,7 +2176,9 @@ local function seatAvatars(adopt: boolean): boolean
             -- avatar took the sit target in the frame its sitter stood up, the old sitter
             -- was never released (pose kept playing) and the new one got no pose
             if existing ~= "" and actual ~= existing then
-                setSequenceTimer(0)
+                if s == SC or at(SITTERS, SC) == "" then
+                    setSequenceTimer(0)
+                end
                 stood = true
                 release_sitter(s)
                 existing = ""
@@ -2213,11 +2205,12 @@ adopt = function()
     if loaded and not adopted then
         adopted = true
         seatAvatars(true)
+        adopting = occupant(SC) ~= ""
     end
 end
 
 LLEvents:on("changed", function(change: number)
-    if bit32.band(change, CHANGED_LINK) ~= 0 then
+    if bit32.btest(change, CHANGED_LINK) then
         local stood = seatAvatars(false)
         if stood and table.concat(occupants()) == "" then
             if DFLT ~= 0 or not contains(CURRENT_POSE_NAME, "P:") then
@@ -2250,7 +2243,7 @@ LLEvents:on("changed", function(change: number)
             helper_mode = false
         end
     end
-    if bit32.band(change, CHANGED_INVENTORY) ~= 0 then
+    if bit32.btest(change, CHANGED_INVENTORY) then
         local per_sitter = if SC ~= 0 then posCard(SC) else ""
         local per_sitter_key = ""
         if per_sitter ~= "" and ll.GetInventoryType(per_sitter) == INVENTORY_NOTECARD then
@@ -2273,7 +2266,7 @@ LLEvents:on("changed", function(change: number)
 end)
 
 LLEvents:on("run_time_permissions", function(perm: number)
-    if bit32.band(perm, PERMISSION_TRIGGER_ANIMATION) == 0 then
+    if not bit32.btest(perm, PERMISSION_TRIGGER_ANIMATION) then
         return
     end
     local permKey = tostring(ll.GetPermissionsKey())
@@ -2325,17 +2318,37 @@ LLEvents:on("run_time_permissions", function(perm: number)
     end
     sendLinked(LINK_THIS, 90070, SC, MY_SITTER) -- 90070=update SITTERS after permissions granted
     sendLinked(LINK_THIS, lnk, posename, channel_or_swap)
-    if wrong_primcount and WARN ~= 0 then
-        primcount_error()
-    elseif MTYPE == 0 then
-        if has_security then
-            sendLinked(LINK_SET, 90006, animation_menu_function, MY_SITTER)
-        else
-            sendLinked(LINK_SET, 90005, animation_menu_function, CONTROLLER .. "|" .. MY_SITTER)
+    local function sendMenu()
+        if MY_SITTER ~= permKey then
+            return -- left meanwhile
         end
-    elseif wasSwap and giveMenu then
-        -- 90032: swapped sitters get their menu back even when MTYPE hides it on sit
-        sendLinked(LINK_SET, 90005, "", CONTROLLER .. "|" .. MY_SITTER)
+        if wrong_primcount and WARN ~= 0 then
+            primcount_error()
+        elseif MTYPE == 0 then
+            if has_security then
+                sendLinked(LINK_SET, 90006, animation_menu_function, MY_SITTER)
+            else
+                sendLinked(LINK_SET, 90005, animation_menu_function, CONTROLLER .. "|" .. MY_SITTER)
+            end
+        elseif wasSwap and giveMenu then
+            -- 90032: swapped sitters get their menu back even when MTYPE hides it on sit
+            sendLinked(LINK_SET, 90005, "", CONTROLLER .. "|" .. MY_SITTER)
+        end
+    end
+    if adopting then
+        -- (after a reload the answer to 90201 is still on its way, also after copy 0's 90150: a
+        -- menu now would go past [LS]root-security)
+        adopting = false
+        local function whenAnswered()
+            if ll.GetTime() - asked < 0.2 then
+                LLTimers:once(0.25, whenAnswered)
+            else
+                sendMenu()
+            end
+        end
+        whenAnswered()
+    else
+        sendMenu()
     end
 end)
 
@@ -2344,8 +2357,8 @@ end)
 --------------------------------------------------------------------------------
 local function start()
     for _ = 1, getNumberOfScripts() do
-        table.insert(SITTERS, "")
-        table.insert(COMING, "")
+        SITTERS[#SITTERS + 1] = ""
+        COMING[#COMING + 1] = ""
     end
     if SC ~= 0 then
         local per_sitter = posCard(SC)

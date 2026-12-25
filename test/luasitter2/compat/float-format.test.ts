@@ -4,7 +4,7 @@
 // string.format("%.6f") does not, so the ports wrote some DUMP lines and messages differently
 // (FormatFloat(10.55, 1) was "10.5" instead of "10.6"). Every copy of the Mono formatting
 // helper is checked, since the scripts are standalone. The DUMP differential tests
-// (diff-avsitter2.test.ts) compare the same through the whole scripts.
+// (diff-avsitter2-notecards.test.ts) compare the same through the whole scripts.
 import { describe, it, expect } from 'vitest'
 import { LS2, REPO } from '../../helpers/furniture.js'
 import { VALUES, lslLines, luauLines, luauFn, lslFn, mismatches } from '../../helpers/float-format.js'

@@ -32,6 +32,7 @@
     before their poses were asked for); they are unseated once the poses are known.
   - FIX: sold in place (CHANGED_OWNER without a rez), "/5 cleanup" still listened to
     the old owner. The listen is opened again for the new owner.
+  - FIX: the animation chooser opens with long names (cut to fit llDialog's 512 bytes).
 ]]
 
 local HELPER_NAMES = { "LShelper", "AVhelper" }
@@ -58,17 +59,16 @@ local function K(s: string?): uuid
     return touuid(s or "") or NULL_KEY
 end
 
-local function int(v: any): number
-    if type(v) == "number" then
-        return if v >= 0 then math.floor(v) else math.ceil(v)
+local function int(s: string): number
+    local n = tonumber(string.match(s, "^%s*([-+]?%d+)")) or 0
+    if n == 0 and #s > 2 then -- "0x1F": hexadecimal
+        local sign, hex = string.match(s, "^%s*([-+]?)0[xX](%x+)")
+        if hex then
+            n = tonumber(hex, 16) or 0
+            return if sign == "-" then -n else n
+        end
     end
-    local s = tostring(v or "")
-    local sign, hex = string.match(s, "^%s*([-+]?)0[xX](%x+)")
-    if hex then
-        local n = tonumber(hex, 16) or 0
-        return if sign == "-" then -n else n
-    end
-    return tonumber(string.match(s, "^%s*([-+]?%d+)")) or 0
+    return n
 end
 
 local function num(v: any): number
@@ -111,18 +111,15 @@ local function fmtV(v: vector): string
     return "<" .. monoStr(v.x, 5) .. ", " .. monoStr(v.y, 5) .. ", " .. monoStr(v.z, 5) .. ">"
 end
 
-local function L(t: { any }, i: number): string
-    local v = t[i]
-    return if v == nil then "" else tostring(v)
+local function L(t: {string}, i: number): string
+    return t[i] or ""
 end
 
-local function orderButtons(b: { string }): { string }
+local function orderButtons(b: {string}): {string}
+    -- rows of 3 from the end (the last 12 buttons at most), top row first
     local out = {}
-    -- rows of three from the end: n-2..n, n-5..n-3, n-8..n-6, n-11..n-9
-    for hi = #b, #b - 9, -3 do
-        for i = math.max(hi - 2, 1), hi do
-            table.insert(out, b[i])
-        end
+    for last = #b, #b - 9, -3 do
+        table.move(b, math.max(last - 2, 1), last, #out + 1, out)
     end
     return out
 end
@@ -182,8 +179,8 @@ local function resetPosRot()
     HELPER_POS_ROT = {}
     INVOLVED = {}
     for _ = 1, total_scripts do
-        table.insert(HELPER_POS_ROT, "~")
-        table.insert(INVOLVED, 0)
+        HELPER_POS_ROT[#HELPER_POS_ROT + 1] = "~"
+        INVOLVED[#INVOLVED + 1] = 0
     end
 end
 
@@ -211,7 +208,7 @@ local function convert_to_world_positions(n: number): string
     local details = ll.GetObjectDetails(ll.GetLinkKey(active_link), { OBJECT_POS, OBJECT_ROT })
     local linkpos = (details[1] or ZERO_VECTOR) :: vector
     local linkrot = (details[2] or ZERO_ROTATION) :: quaternion
-    local p = ll.ParseStringKeepNulls(HELPER_POS_ROT[n + 1] or "", BAR, NONE)
+    local p = string.split(HELPER_POS_ROT[n + 1] or "", "|")
     local target_rot = ll.Euler2Rot(lslVec(L(p, 2)) * DEG_TO_RAD) * linkrot
     local target_pos = lslVec(L(p, 1)) * linkrot + linkpos
     return fmtV(target_pos) .. "|<" .. monoStr(target_rot.x, 5) .. ", " .. monoStr(target_rot.y, 5) .. ", "
@@ -244,16 +241,18 @@ local function choice_menu(options: { string }, text: string)
         menu_text = "\nNo animations in the prim inventory."
         menu_items = { "[BACK]" }
     else
+        -- FIX: a dialog text of 512 bytes or more shows no dialog at all: cut long names
+        local max = if #table.concat(options) > 440 then 48 else 63
         for i, o in options do
-            table.insert(menu_items, tostring(i))
-            menu_text ..= i .. "." .. o .. "\n"
+            menu_items[#menu_items + 1] = tostring(i)
+            menu_text ..= i .. "." .. ll.GetSubString(o, 1, max) .. "\n"
         end
         while #menu_items < number_per_page do
-            table.insert(menu_items, "~")
+            menu_items[#menu_items + 1] = "~"
         end
-        table.insert(menu_items, "[BACK]")
-        table.insert(menu_items, "[PAGE-]")
-        table.insert(menu_items, "[PAGE+]")
+        menu_items[#menu_items + 1] = "[BACK]"
+        menu_items[#menu_items + 1] = "[PAGE-]"
+        menu_items[#menu_items + 1] = "[PAGE+]"
     end
     ll.Dialog(ll.GetOwner(), menu_text, orderButtons(menu_items), comm_channel)
 end
@@ -264,14 +263,14 @@ local function get_contents(itype: number, newpage: number): { string }
     for i = 1, ll.GetInventoryNumber(itype) do
         local n = ll.GetInventoryName(itype, i)
         if itype ~= INVENTORY_OBJECT or not table.find(HELPER_NAMES, n) then
-            table.insert(names, n)
+            names[#names + 1] = n
         end
     end
     choice_pages = #names // number_per_page
     local contents = {}
     for i = number_per_page * choice_page + 1, number_per_page * choice_page + number_per_page do
         if names[i] then
-            table.insert(contents, names[i])
+            contents[#contents + 1] = names[i]
         end
     end
     return contents
@@ -288,9 +287,9 @@ local function start_adjusting(sender: number, msg: string, fresh: boolean)
         HELPER_AV_LIST = {}
         HELPERS_REZZED = {}
         for _ = 1, total_scripts do
-            table.insert(HELPER_KEY_LIST, NULL)
-            table.insert(HELPER_AV_LIST, NULL)
-            table.insert(HELPERS_REZZED, false)
+            HELPER_KEY_LIST[#HELPER_KEY_LIST + 1] = NULL
+            HELPER_AV_LIST[#HELPER_AV_LIST + 1] = NULL
+            HELPERS_REZZED[#HELPERS_REZZED + 1] = false
         end
     end
     resetPosRot()
@@ -434,7 +433,7 @@ LLEvents:on("link_message", function(sender: number, num_: number, msg: string, 
         print("Please place only one Adjuster in your linkset!")
         ll.RemoveInventory(ll.GetScriptName())
     elseif num_ == 90045 then
-        pose_name = L(ll.ParseStringKeepNulls(msg, BAR, NONE), 1)
+        pose_name = L(string.split(msg, "|"), 1)
     end
 end)
 
@@ -446,15 +445,11 @@ LLEvents:on("listen", function(chan: number, _name: string, uid: uuid, message: 
         print("Cleaning \"" .. ll.GetScriptName() .. "\" from prim " .. ll.GetLinkNumber())
         ll.RemoveInventory(ll.GetScriptName())
     elseif id == owner() then
-        if message == "[PAGE+]" then
-            choice_page += 1
+        if message == "[PAGE+]" or message == "[PAGE-]" then
+            choice_page += if message == "[PAGE+]" then 1 else -1
             if choice_page > choice_pages then
                 choice_page = 0
-            end
-            choice_menu(get_contents(INVENTORY_ANIMATION, choice_page), last_text)
-        elseif message == "[PAGE-]" then
-            choice_page -= 1
-            if choice_page < 0 then
+            elseif choice_page < 0 then
                 choice_page = choice_pages
             end
             choice_menu(get_contents(INVENTORY_ANIMATION, choice_page), last_text)
@@ -492,8 +487,8 @@ LLEvents:on("listen", function(chan: number, _name: string, uid: uuid, message: 
                 choice_menu(get_contents(INVENTORY_ANIMATION, 0), "Please choose your second animation:")
             end
         else
-            message = ll.ReplaceSubString(message, "\n", "", 0)
-            message = ll.ReplaceSubString(message, "|", "", 0)
+            message = (string.gsub(message, "\n", ""))
+            message = (string.gsub(message, "|", ""))
             message = ll.GetSubString(message, 1, 23)
             if message == "" then
                 ll.MessageLinked(LINK_SET, 90005, "", id)

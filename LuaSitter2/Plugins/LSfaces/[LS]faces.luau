@@ -72,6 +72,7 @@
     - DUMP lines are paced by LLTimers (0.2 s per line, as upstream) instead of
       llSleep, with 90021 sent after the last line; dumps requested while one is
       running are sent after it.
+    - FIX: [FACES] gives the adjust menu back once, not once per set of sit scripts.
 ]]
 
 local version = "3.0-lua1"
@@ -81,7 +82,7 @@ local product = "LuaSitter faces"
 local function posCard(n: number?): string
     if n then
         -- per-sitter notecard: never "LSpos 1", the name Second Life gives a duplicate copy
-        return "LSpos sitter " .. tostring(n)
+        return "LSpos sitter " .. n
     end
     if ll.GetInventoryType("LSpos") ~= INVENTORY_NOTECARD and ll.GetInventoryType("AVpos") == INVENTORY_NOTECARD then
         return "AVpos"
@@ -99,20 +100,23 @@ local NULL = tostring(NULL_KEY)
 
 -- LSL (integer) cast of a string
 local function int(s: string): number
-    local sign, hex = string.match(s, "^%s*([-+]?)0[xX](%x+)")
-    if hex then
-        local n = tonumber(hex, 16) or 0
-        return if sign == "-" then -n else n
+    local n = tonumber(string.match(s, "^%s*([-+]?%d+)")) or 0
+    if n == 0 and #s > 2 then -- "0x1F": hexadecimal
+        local sign, hex = string.match(s, "^%s*([-+]?)0[xX](%x+)")
+        if hex then
+            n = tonumber(hex, 16) or 0
+            return if sign == "-" then -n else n
+        end
     end
-    return tonumber(string.match(s, "^%s*([-+]?%d+)")) or 0
+    return n
 end
 
 local function L(t: {string}, i: number): string
     return t[i] or ""
 end
 
-local function split(s: string, sep: string): {string}
-    return ll.ParseStringKeepNulls(s, {sep}, {})
+local function trim(s: string): string
+    return string.match(s, "^%s*(.*%S)") or ""
 end
 
 -- Read a notecard line by line. onLine returns true to stop reading.
@@ -120,39 +124,26 @@ local function readNotecard(name: string, onLine: (string, number) -> boolean, o
     local lineNo = 1
     local query: uuid? = nil
     local handler: any = nil
-    local function finish()
-        if handler then
-            LLEvents:off("dataserver", handler)
-            handler = nil
-        end
-        onDone()
-    end
-    local function pump()
-        while true do
-            local data = ll.GetNotecardLineSync(name, lineNo)
-            if data == NAK then
-                query = ll.GetNotecardLine(name, lineNo)
-                return
-            elseif data == EOF or onLine(data, lineNo) then
-                finish()
+    -- data = line lineNo; goes on with the next lines until one is not cached by the
+    -- simulator (NAK): that one is asked for and comes as a dataserver event
+    local function read(data: string)
+        while data ~= NAK do
+            if data == EOF or onLine(data, lineNo) then
+                LLEvents:off("dataserver", handler)
+                onDone()
                 return
             end
             lineNo += 1
+            data = ll.GetNotecardLineSync(name, lineNo)
         end
+        query = ll.GetNotecardLine(name, lineNo)
     end
     handler = LLEvents:on("dataserver", function(qid: uuid, data: string)
-        if qid ~= query then
-            return
+        if qid == query then
+            read(data)
         end
-        query = nil
-        if data == EOF or onLine(data, lineNo) then
-            finish()
-            return
-        end
-        lineNo += 1
-        pump()
     end)
-    pump()
+    read(ll.GetNotecardLineSync(name, lineNo))
 end
 
 -- per-sitter cards present ("LSpos sitter N", N > 0), name -> N
@@ -177,7 +168,7 @@ local function notecardKeys(): string
     local main = posCard()
     local keys = { main .. tostring(ll.GetInventoryKey(main)) }
     for name in ownNotecards() do
-        table.insert(keys, name .. tostring(ll.GetInventoryKey(name)))
+        keys[#keys + 1] = name .. tostring(ll.GetInventoryKey(name))
     end
     table.sort(keys)
     return table.concat(keys, "\n")
@@ -233,11 +224,7 @@ local facial_anim_list = {
 
 -- like upstream IsInteger(): digits only (leading zeros allowed) and fits in an LSL integer
 local function isInteger(data: string): boolean
-    if data == "" or string.match(data, "^%d+$") == nil then
-        return false
-    end
-    local n = tonumber("1" .. data)
-    return n ~= nil and n <= 2147483647
+    return string.match(data, "^%d+$") ~= nil and (tonumber("1" .. data) or math.huge) <= 2147483647
 end
 
 -- 0-based expression number -> anim name ("" when out of range, like llList2String)
@@ -254,7 +241,7 @@ local anim_sequences: {string} = {}
 -- A sequence currently playing on an avatar (pointer = seconds into the sequence).
 -- It keeps its own anims and durations (split when it starts), so removing ANIM
 -- lines does not change what it points to.
-type Running = { uuid: string, trigger: string, seq: string, anims: {string}, names: {string | false}, dur: {number}, holdAt: number?, pointer: number }
+type Running = { uuid: string, trigger: string, seq: string, anims: {string}, names: {string | false}, starts: {number}, repeats: {boolean}, length: number?, pointer: number }
 local running: {Running} = {}
 
 local is_running = true
@@ -275,7 +262,7 @@ local function get_number_of_scripts(): number
         base = "[AV]sitA"
     end
     local i = 1
-    while ll.GetInventoryType(base .. " " .. tostring(i)) == INVENTORY_SCRIPT do
+    while ll.GetInventoryType(base .. " " .. i) == INVENTORY_SCRIPT do
         i += 1
     end
     return i
@@ -324,47 +311,28 @@ local function stopTimer()
 end
 
 -- one tick (one second) of all running sequences
--- (names, durations and the hold position were worked out when the sequence started)
+-- (names and start times were worked out when the sequence started)
 local function sequence()
     for _, r in running do
         local p = r.pointer
-        local names = r.names
-        local dur = r.dur
-        local nDur = #dur
-        local holdAt = r.holdAt
-        local sequence_length = 0
-        local held = false
-        -- k is the 1-based position (upstream j + 1); loop runs once past the last duration
-        for k = 1, nDur + 1 do
-            -- duration of the previous anim (upstream read index -1 = last for j = 0;
-            -- that value can never satisfy the repeat test below, so it is harmless)
-            local lastDuration = if k == 1 then (dur[nDur] or 0) else dur[k - 1]
+        local names, starts = r.names, r.starts
+        for k, s in starts do
             local anim = nil
-            if p == sequence_length then
+            if p == s then
                 anim = names[k]
-            elseif lastDuration < 0 and p > sequence_length + lastDuration and p < sequence_length - 1 then
+            elseif p < s - 1 and r.repeats[k - 1] and p > starts[k - 1] then
                 -- negative duration: the anim repeats every second while it lasts
-                anim = if k == 1 then names[#names] else names[k - 1]
+                anim = names[k - 1]
             end
-            -- (anims are sent in the same order as before, after nothing that changes is_running)
             if anim and is_running then
                 ll.MessageLinked(LINK_THIS, 90001, anim, r.uuid)
             end
-            if k == holdAt then
-                -- hold here: keep counting, never wrap
-                p += 1
-                held = true
-                break
-            end
-            sequence_length += math.abs(dur[k] or 0)
-        end
-        if not held then
-            p += 1
-            if p == sequence_length then
-                p = 0
+            if p < s then
+                break -- the rest starts later
             end
         end
-        r.pointer = p
+        p += 1
+        r.pointer = if p == r.length then 0 else p
     end
 end
 
@@ -379,23 +347,26 @@ local function start_sequence(trigger: string, seq: string, av: string)
         end
     end
     -- anims: as written (to stop them); names: what each tick sends (trimmed, built-in
-    -- numbers resolved; false for "" and "none", which are not sent); dur: durations as
-    -- integers; holdAt: position of the first "-" duration
-    local anims, names, dur = {}, {}, {}
-    local holdAt = nil
-    for i, v in split(seq, "|") do
+    -- numbers resolved; false for "" and "none", which are not sent); starts: the second
+    -- each name starts at; repeats: true for a negative duration; length: seconds until the
+    -- sequence starts over (nil when a "-" duration holds an expression)
+    local anims, names, starts, repeats = {}, {}, { 0 }, {}
+    local length: number? = 0
+    for i, v in string.split(seq, "|") do
         if i % 2 == 1 then
-            table.insert(anims, v)
-            local a = ll.StringTrim(v, STRING_TRIM)
-            table.insert(names, if a == "" or a == "none" then false elseif isInteger(a) then facialName(a) else a)
-        else
-            table.insert(dur, int(v))
-            if v == "-" and not holdAt then
-                holdAt = #dur
-            end
+            anims[#anims + 1] = v
+            local a = trim(v)
+            names[#names + 1] = if a == "" or a == "none" then false elseif isInteger(a) then facialName(a) else a
+        elseif v == "-" then
+            length = nil
+        elseif length then
+            local d = int(v)
+            repeats[#starts] = d < 0
+            length += math.abs(d)
+            starts[#starts + 1] = length
         end
     end
-    table.insert(running, { uuid = av, trigger = trigger, seq = seq, anims = anims, names = names, dur = dur, holdAt = holdAt, pointer = 0 })
+    running[#running + 1] = { uuid = av, trigger = trigger, seq = seq, anims = anims, names = names, starts = starts, repeats = repeats, length = length, pointer = 0 }
     -- first tick right away (0.01 s), then every second
     stopTimer()
     faceTimer = LLTimers:once(0.01, function()
@@ -409,7 +380,7 @@ local function stop_anims(r: Running)
     for _, raw in r.anims do
         -- trimmed as start_sequence trims it, so a name written with spaces (" 2 ",
         -- " smile ") is stopped under the name it was played with; "" was never played
-        local a = ll.StringTrim(raw, STRING_TRIM)
+        local a = trim(raw)
         if a ~= "none" and a ~= "" then
             if isInteger(a) then
                 -- FIX: upstream skipped numeric expressions here, never stopping them
@@ -446,17 +417,17 @@ end
 --------------------------------------------------------------------------
 -- returns command, part0 (trimmed), part1 (trimmed rest after the first "|")
 local function parseLine(data: string): (string, string, string)
-    local diamond = ll.SubStringIndex(data, "◆")
+    local diamond = string.find(data, "◆", 1, true)
     if diamond then
-        data = ll.GetSubString(data, diamond + 1, -1)
+        data = string.sub(data, diamond + #"◆")
     end
-    data = ll.StringTrim(data, STRING_TRIM)
-    local sp = ll.SubStringIndex(data, " ")
+    data = trim(data)
+    local sp = string.find(data, " ", 1, true)
     -- upstream quirk: without a space the command is the line minus its last character
-    local command = if sp then ll.GetSubString(data, 1, sp - 1) else ll.GetSubString(data, 1, -2)
-    local rest = if sp then ll.GetSubString(data, sp + 1, -1) else data
-    local parts = ll.ParseStringKeepNulls(rest, { " | ", " |", "| ", "|" }, {})
-    return command, ll.StringTrim(L(parts, 1), STRING_TRIM), ll.StringTrim(table.concat(parts, "|", 2), STRING_TRIM)
+    local command = if sp then string.sub(data, 1, sp - 1) else string.sub(data, 1, -2)
+    local rest = if sp then string.sub(data, sp + 1) else data
+    local parts = string.split((string.gsub(rest, " ?| ?", "|")), "|")
+    return command, trim(L(parts, 1)), trim(table.concat(parts, "|", 2))
 end
 
 -- is there too little memory left to keep another line?
@@ -470,11 +441,11 @@ local function loadData(onDone: () -> ())
     local ownBySitter: {[number]: boolean} = {}
     local queue: {{name: string, sitter: number?}} = {}
     if ll.GetInventoryType(main_notecard) == INVENTORY_NOTECARD then
-        table.insert(queue, { name = main_notecard, sitter = nil })
+        queue[#queue + 1] = { name = main_notecard, sitter = nil }
     end
     for name, n in own do
         ownBySitter[n] = true
-        table.insert(queue, { name = name, sitter = n })
+        queue[#queue + 1] = { name = name, sitter = n }
     end
     local function readNext(q: number)
         local item = queue[q]
@@ -507,13 +478,12 @@ local function loadData(onDone: () -> ())
             if memoryLow() then
                 full = true
                 print(scriptName .. ": not enough memory for all ANIM lines: stopped reading notecard '"
-                    .. item.name .. "' at line " .. tostring(lineNo)
+                    .. item.name .. "' at line " .. lineNo
                     .. ". The expressions from there on do not play. Use fewer ANIM lines, or shorter pose names.")
                 return true
             end
-            local seq = ll.ParseString2List(part1, { "|" }, {})
-            table.insert(anim_triggers, tostring(section) .. "|" .. part0)
-            table.insert(anim_sequences, table.concat(seq, "|"))
+            anim_triggers[#anim_triggers + 1] = section .. "|" .. part0
+            anim_sequences[#anim_sequences + 1] = string.match((string.gsub(part1, "|+", "|")), "^|?(.-)|?$") or "" -- (no empty fields)
             return false
         end, function()
             if full then
@@ -541,17 +511,16 @@ local function dump(msg: string)
     for i, trigger in anim_triggers do
         local prefix = msg .. "|"
         if string.sub(trigger, 1, #prefix) == prefix then
-            local data = ll.ParseString2List(trigger, { "|" }, {})
-            local seq = ll.ParseString2List(anim_sequences[i], { "|" }, {})
+            local seq = string.split(anim_sequences[i], "|")
             for x = 1, #seq, 2 do
                 if isInteger(seq[x]) then
                     seq[x] = facialName(seq[x])
                 end
             end
-            table.insert(outQueue, { "ANIM " .. L(data, 2) .. "|" .. table.concat(seq, "|"), msg })
+            outQueue[#outQueue + 1] = { "ANIM " .. (string.match(trigger, "|+([^|]+)") or "") .. "|" .. table.concat(seq, "|"), msg }
         end
     end
-    table.insert(outQueue, { false, msg })
+    outQueue[#outQueue + 1] = { false, msg }
     if not pumping then
         pumping = true
         pump()
@@ -567,16 +536,19 @@ local HANDLED = {
 LLEvents:on("link_message", function(sender: number, num: number, msg: string, id: string)
     if num == 90100 then
         -- menu button pressed: "[FACES]" toggles expressions (owner only)
-        local data = ll.ParseString2List(msg, { "|" }, {})
-        if L(data, 2) == "[FACES]" then
-            ll.MessageLinked(sender, 90101, L(data, 1) .. "|[ADJUST]|" .. id, L(data, 3))
+        if string.match(msg, "^|*[^|]+|+([^|]+)") == "[FACES]" then
+            local data = ll.ParseString2List(msg, { "|" }, {})
+            -- FIX: with sit-script sets in several prims, every [LS]faces gave the menu back
+            if sender == ll.GetLinkNumber() then
+                ll.MessageLinked(sender, 90101, L(data, 1) .. "|[ADJUST]|" .. id, L(data, 3))
+            end
             if id == tostring(ll.GetOwner()) then
                 is_running = not is_running
                 if sender == ll.GetLinkNumber() then
-                    ll.RegionSayTo((touuid(id) or NULL_KEY), 0, "Facial Expressions " .. (if is_running then "ON" else "OFF"))
+                    ll.RegionSayTo(touuid(id) or NULL_KEY, 0, "Facial Expressions " .. (if is_running then "ON" else "OFF"))
                 end
             else
-                ll.RegionSayTo((touuid(id) or NULL_KEY), 0, "Sorry, only the owner can change this.")
+                ll.RegionSayTo(touuid(id) or NULL_KEY, 0, "Sorry, only the owner can change this.")
             end
         end
         return
@@ -586,7 +558,7 @@ LLEvents:on("link_message", function(sender: number, num: number, msg: string, i
     end
     if num == 90045 then
         -- pose playing: "sitter#|pose|..." id = sitter uuid
-        local data = split(msg, "|")
+        local data = string.split(msg, "|")
         local sitter = int(L(data, 1))
         -- The id is the avatar sitting on that seat: (re)learn it, as [LS]plugins does.
         -- After a reset while seated (e.g. the notecard saved) no 90070 comes, so the
@@ -601,12 +573,12 @@ LLEvents:on("link_message", function(sender: number, num: number, msg: string, i
         if validSitter(sitter) and id == getSitter(sitter) then
             local given_posename = L(data, 2)
             SITTER_POSES[sitter + 1] = given_posename
-            given_posename = tostring(sitter) .. "|" .. given_posename
+            given_posename = sitter .. "|" .. given_posename
             remove_sequences(id)
             for i, trigger in anim_triggers do
                 if trigger == given_posename then
                     -- an ANIM line may name another ANIM line of the same sitter (alias)
-                    local x = table.find(anim_triggers, tostring(sitter) .. "|" .. anim_sequences[i]) or i
+                    local x = table.find(anim_triggers, sitter .. "|" .. anim_sequences[i]) or i
                     start_sequence(anim_triggers[x], anim_sequences[x], id)
                 end
             end
@@ -649,7 +621,7 @@ LLEvents:on("link_message", function(sender: number, num: number, msg: string, i
         local pose = SITTER_POSES[sitter + 1] or ""
         local av = getSitter(sitter)
         remove_sequences(av)
-        local trigger = tostring(sitter) .. "|" .. pose
+        local trigger = sitter .. "|" .. pose
         for i = #anim_triggers, 1, -1 do
             if anim_triggers[i] == trigger then
                 table.remove(anim_triggers, i)
@@ -662,10 +634,10 @@ LLEvents:on("link_message", function(sender: number, num: number, msg: string, i
                 return
             end
             local seq = id .. "|1"
-            table.insert(anim_triggers, trigger)
-            table.insert(anim_sequences, seq)
+            anim_triggers[#anim_triggers + 1] = trigger
+            anim_sequences[#anim_sequences + 1] = seq
             start_sequence(trigger, seq, av)
-            ll.Say(0, "FACE added: '" .. id .. "' to '" .. pose .. "' for SITTER " .. tostring(sitter) .. ".")
+            ll.Say(0, "FACE added: '" .. id .. "' to '" .. pose .. "' for SITTER " .. sitter .. ".")
         end
     elseif num == 90020 and id == scriptName then
         -- adjuster DUMP request for sitter msg
@@ -680,7 +652,7 @@ init_sitters()
 local notecard_keys = notecardKeys()
 
 LLEvents:on("changed", function(change: number)
-    if bit32.band(change, CHANGED_INVENTORY) == 0 then
+    if not bit32.btest(change, CHANGED_INVENTORY) then
         return
     end
     if notecardKeys() ~= notecard_keys then
@@ -694,6 +666,6 @@ end)
 if ll.GetInventoryType(main_notecard) == INVENTORY_NOTECARD or next(ownNotecards()) ~= nil then
     print(scriptName .. "[" .. version .. "] " .. product .. " loading...")
     loadData(function()
-        print(scriptName .. "[" .. version .. "] " .. tostring(#anim_triggers) .. " Expressions Ready, Mem=" .. tostring(ll.GetFreeMemory()))
+        print(scriptName .. "[" .. version .. "] " .. #anim_triggers .. " Expressions Ready, Mem=" .. ll.GetFreeMemory())
     end)
 end

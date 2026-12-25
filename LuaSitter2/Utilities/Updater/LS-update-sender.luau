@@ -49,8 +49,20 @@
   upstream, so this sender updates items carrying the LSL receiver and the
   LSL sender updates items carrying LS-update-receiver. The receiver script
   must be named "update receiver (auto removing)" in the inventories, as
-  upstream. Migration adds MIGRATE_* messages that only LS-update-receiver
-  answers.
+  upstream. Migration adds MIGRATE_* messages, and Update UPDATE_* messages,
+  that only LS-update-receiver answers.
+
+  FIX: Update lost the props (objects) that are in the furniture but not in
+  the sender: upstream loads the receiver with start parameter -1, which
+  deletes every object of the prim, then gives the sender's own. The receiver
+  is now loaded with 0 (objects kept), and only the props that changed are
+  replaced:
+    sender:   OBJECT_SEARCH|<receiver name>|UPDATE_PROBE
+    receiver: UPDATE_HERE|<prim key>|<receiver id>
+    sender:   UPDATE_REMOVE|<prim key>|<receiver id>|<prop>|<prop>...
+    receiver: UPDATE_REMOVED|<prim key>|<receiver id>
+  then the sender gives those props. If this sender holds the LSL receiver
+  (it answers OBJECT_HERE), changed props are replaced as upstream, with -1.
 
   FIX: upstream asked once and waited a fixed 10 s, so slow furniture was
   missed ("Found 0 prims"). The sender asks again after 5 and 10 s and waits
@@ -283,7 +295,7 @@ local function askRemove(done: string, prims: {Prim})
     say(done)
     removePrims = prims
     mode = "remove-confirm"
-    openMenu("\n" .. done .. "\n\nRemove the update receiver from the " .. tostring(#prims) .. " prim(s)?"
+    openMenu("\n" .. done .. "\n\nRemove the update receiver from the " .. #prims .. " prim(s)?"
         .. "\nKEEP it to update them again later (it removes itself when the furniture is sold).",
         { "REMOVE", "KEEP" }, function()
             finish("Update receivers kept.")
@@ -310,10 +322,10 @@ local function removeReceivers()
             if removedIds[p.id] then
                 count += 1
             else
-                table.insert(left, p.label)
+                left[#left + 1] = p.label
             end
         end
-        say("Removed " .. tostring(count) .. " update receiver(s).")
+        say("Removed " .. count .. " update receiver(s).")
         if #left > 0 then
             -- an LSL receiver cannot remove itself
             sayList("Still have an update receiver (remove it by hand): ", left)
@@ -321,76 +333,217 @@ local function removeReceivers()
         finish("Done.")
     end)
 end
+--------------------------------------------------------------------------
+-- Update
+--------------------------------------------------------------------------
+-- the prim whose props (objects) are being replaced, while its receiver is asked
+type Replacing = {
+    id: string,
+    loaded: boolean, -- this run put the sender's receiver there
+    receiver: string, -- the id the receiver gave (UPDATE_HERE), "" before
+    timer: any,
+    answered: (kind: string) -> (), -- "new" (UPDATE_HERE), "old" (OBJECT_HERE only) or "removed"
+}
+local replacing: Replacing? = nil
+
+local function stopReplacing()
+    if replacing and replacing.timer then
+        LLTimers:off(replacing.timer)
+    end
+    replacing = nil
+end
+
+local function give(object: uuid, items: {string}, objectName: string)
+    for _, item in items do
+        say("Sending: " .. item .. " to " .. objectName)
+        ll.GiveInventory(object, item)
+    end
+end
+
+-- FIX: replace only the props that changed. Upstream loaded the receiver with start
+-- parameter -1, which deletes every object of the prim, and gave back only the sender's
+-- own: props the sender does not have were lost. The receiver now deletes the changed
+-- props only, when asked (UPDATE_REMOVE), and the sender gives the new ones.
+-- changed: props to replace; same: props the prim has that are the sender's own
+local function replaceProps(object: uuid, objectName: string, loaded: boolean, changed: {string}, same: {string}, done: () -> ())
+    local id = tostring(object)
+    local r: Replacing
+    local nextPart: () -> ()
+
+    -- the receiver there is an LSL one (or an older LS-update-receiver): as upstream
+    local function replaceAll()
+        if ll.GetInventoryType(receiver_script) ~= INVENTORY_SCRIPT then
+            say("The props of " .. objectName .. " were not updated: put the LuaSitter \"" .. receiver_script
+                .. "\" (LS-update-receiver) in this sender.")
+            done()
+            return
+        end
+        say("The update receiver in this sender is not the current LS-update-receiver: it deletes every prop of "
+            .. objectName .. ", also those that are not in this sender.")
+        ll.RemoteLoadScriptPin(object, receiver_script, pin, true, -1) -- -1: delete all objects
+        give(object, changed, objectName)
+        give(object, same, objectName)
+        done()
+    end
+
+    -- name the props in messages that fit in chat, and give each part once it is deleted
+    local i = 1
+    nextPart = function()
+        if i > #changed then
+            stopReplacing()
+            done()
+            return
+        end
+        local msg = "UPDATE_REMOVE|" .. id .. "|" .. r.receiver
+        local part: {string} = {}
+        while i <= #changed and (#part == 0 or #msg + 1 + #changed[i] <= 1000) do
+            msg ..= "|" .. changed[i]
+            part[#part + 1] = changed[i]
+            i += 1
+        end
+        local function givePart()
+            LLTimers:off(r.timer)
+            give(object, part, objectName)
+            nextPart()
+        end
+        r.answered = function(kind: string)
+            if kind == "removed" then
+                givePart()
+            end
+        end
+        -- no answer: give them anyway (a double "name 1" at worst, never a lost prop)
+        r.timer = LLTimers:once(15, givePart)
+        ll.RegionSayTo(object, pin, msg)
+    end
+
+    -- which receiver is there? One question that both kinds answer: LS-update-receiver knows
+    -- the UPDATE_PROBE field and answers UPDATE_HERE, the others answer OBJECT_HERE
+    local tries = 0
+    local function ask()
+        tries += 1
+        if tries > 10 then
+            r.timer = nil
+            stopReplacing()
+            say("No answer from " .. objectName .. ": its props were not updated. Update again.")
+            done()
+            return
+        end
+        ll.RegionSayTo(object, pin, "OBJECT_SEARCH|" .. receiver_script .. "|UPDATE_PROBE")
+        r.timer = LLTimers:once(2, ask)
+    end
+    r = {
+        id = id, loaded = loaded, receiver = "", timer = nil,
+        answered = function(kind: string)
+            if kind == "new" then
+                LLTimers:off(r.timer)
+                nextPart()
+            elseif kind == "old" then
+                stopReplacing()
+                replaceAll()
+            end
+        end,
+    }
+    replacing = r
+    ask()
+end
+
+-- an answer of the prim whose props are being replaced
+local function replaceAnswer(r: Replacing, data: {string})
+    local cmd = data[1]
+    if cmd == "UPDATE_HERE" then
+        if r.receiver == "" and L(data, 2) == r.id then
+            r.receiver = L(data, 3)
+            r.answered("new")
+        end
+    elseif cmd == "UPDATE_REMOVED" then
+        if r.receiver ~= "" and L(data, 3) == r.receiver then
+            r.answered("removed")
+        end
+    elseif cmd == "OBJECT_HERE" and r.receiver == "" then
+        -- only the answer to the probe, and from the receiver just loaded: not a late answer
+        -- of the one it replaced
+        if #data == 3 and data[2] == receiver_script
+            and (not r.loaded or data[3] == tostring(ll.GetInventoryKey(receiver_script))) then
+            r.answered("old")
+        end
+    end
+end
+
 -- update one target prim (upstream do_update timer body)
-local function process(t: Target)
+local function process(t: Target, done: () -> ())
     local object = K(t.id)
-    local items = ll.ParseStringKeepNulls(t.files, { "|" }, {})
+    local items = string.split(t.files, "|")
     local scripts_to_update: {string} = {}
     local other_to_update: {string} = {}
-    local surplus_to_update: {string} = {}
+    local props_to_update: {string} = {}
+    local same_props: {string} = {}
     for j = 1, #items, 2 do
         local item = items[j]
         local item_key = L(items, j + 1)
+        local kind = ll.GetInventoryType(item)
         if item_key ~= tostring(ll.GetInventoryKey(item)) or item_key == NULL then
-            if ll.GetInventoryType(item) == INVENTORY_SCRIPT then
-                table.insert(scripts_to_update, item)
-            else
-                table.insert(other_to_update, item)
-            end
-        elseif ll.GetInventoryType(item) == INVENTORY_OBJECT then
-            table.insert(surplus_to_update, item)
+            table.insert(if kind == INVENTORY_SCRIPT then scripts_to_update
+                elseif kind == INVENTORY_OBJECT then props_to_update
+                else other_to_update, item)
+        elseif kind == INVENTORY_OBJECT then
+            same_props[#same_props + 1] = item
         end
     end
-    if #scripts_to_update == 0 and #other_to_update == 0 then
+    if #scripts_to_update == 0 and #other_to_update == 0 and #props_to_update == 0 then
+        done()
         return
     end
     particles_on(object)
-    local sendsReceiver = table.find(scripts_to_update, receiver_script) ~= nil
-    if #other_to_update > 0 and not sendsReceiver then
-        table.insert(scripts_to_update, receiver_script)
-        sendsReceiver = true
-    end
-    if sendsReceiver then
-        -- the receiver deletes all objects when loaded with start param -1: resend them
-        table.move(surplus_to_update, 1, #surplus_to_update, #other_to_update + 1, other_to_update)
+    if #props_to_update > 0 and not t.names[receiver_script]
+        and ll.GetInventoryType(receiver_script) == INVENTORY_SCRIPT then
+        -- its receiver has another name (perhaps an LSL one, which cannot delete the old props)
+        scripts_to_update[#scripts_to_update + 1] = receiver_script
     end
     local objectName = ll.Key2Name(object)
-    local isBox = ll.SubStringIndex(objectName, "[BOX]") ~= nil
+    local isBox = string.find(objectName, "[BOX]", 1, true) ~= nil
     for _, script in scripts_to_update do
         say("Sending: " .. script .. " to " .. objectName)
-        -- set scripts not running if the target name contains [BOX]
-        local running = not isBox or script == receiver_script
-        local remove_objects = -1
-        ll.RemoteLoadScriptPin(object, script, pin, running, remove_objects)
+        if script == receiver_script then
+            ll.RemoteLoadScriptPin(object, script, pin, true, 0) -- 0: keep the objects (props)
+        else
+            -- set scripts not running if the target name contains [BOX]
+            ll.RemoteLoadScriptPin(object, script, pin, not isBox, -1)
+        end
     end
-    for _, other in other_to_update do
-        say("Sending: " .. other .. " to " .. objectName)
-        ll.GiveInventory(object, other)
+    give(object, other_to_update, objectName)
+    if #props_to_update > 0 then
+        replaceProps(object, objectName, table.find(scripts_to_update, receiver_script) ~= nil,
+            props_to_update, same_props, done)
+    else
+        done()
     end
 end
 
 local function runUpdate()
     mode = "update"
     local i = 1
-    local function tick()
-        say("Processing prim " .. tostring(i) .. "/" .. tostring(#targets))
-        process(targets[i])
+    local tick: () -> ()
+    local function processed()
         i += 1
         if i > #targets then
             local prims: {Prim} = {}
             for _, t in targets do
-                table.insert(prims, { id = t.id, label = ll.Key2Name(K(t.id)) })
+                prims[#prims + 1] = { id = t.id, label = ll.Key2Name(K(t.id)) }
             end
             askRemove("Updates complete!", prims)
             return
         end
         LLTimers:once(0.1, tick)
     end
+    tick = function()
+        say("Processing prim " .. i .. "/" .. #targets)
+        process(targets[i], processed)
+    end
     LLTimers:once(0.1, tick)
 end
 
 local function doUpdate()
-    say("Found " .. tostring(#targets) .. " prims...")
+    say("Found " .. #targets .. " prims...")
     if #targets == 0 then
         -- FIX: upstream never finished when nothing answered
         finish("Updates complete!")
@@ -405,7 +558,7 @@ local function doUpdate()
     for _, t in targets do
         local name = ll.Key2Name(K(t.id))
         if table.find(names, name) == nil then
-            table.insert(names, name)
+            names[#names + 1] = name
         end
     end
     say("In the region:")
@@ -413,7 +566,7 @@ local function doUpdate()
         say("  " .. name)
     end
     mode = "update-confirm"
-    openMenu("\nUpdate " .. tostring(#targets) .. " prim(s) in the whole region, as listed in chat?",
+    openMenu("\nUpdate " .. #targets .. " prim(s) in the whole region, as listed in chat?",
         { "UPDATE", "CANCEL" }, function()
             finish("Update cancelled (no answer).")
         end)
@@ -428,13 +581,13 @@ local function searches(items: {string}): {string}
     for _, item in items do
         local size = #item + 38
         if msg ~= "OBJECT_SEARCH" and answer + size > 1000 then
-            table.insert(msgs, msg)
+            msgs[#msgs + 1] = msg
             msg, answer = "OBJECT_SEARCH", #"OBJECT_HERE"
         end
         msg ..= "|" .. item
         answer += size
     end
-    table.insert(msgs, msg)
+    msgs[#msgs + 1] = msg
     return msgs
 end
 
@@ -447,7 +600,7 @@ local function startUpdate()
     for i = 1, ll.GetInventoryNumber(INVENTORY_ALL) do
         local name = ll.GetInventoryName(INVENTORY_ALL, i)
         if name ~= me then
-            table.insert(items, name)
+            items[#items + 1] = name
         end
     end
     say("listening... (range: " .. rangeLabel() .. ")")
@@ -518,14 +671,14 @@ local function makePlan(id: string, info: Found): Plan
     for _, s in info.scripts do
         local base, suffix = avBase(s)
         if base then
-            table.insert(plan.remove, s)
+            plan.remove[#plan.remove + 1] = s
             local target = AV_TO_LS[base]
             if target ~= "" and not adding[target .. suffix] then
                 adding[target .. suffix] = true
-                table.insert(plan.add, target .. suffix)
+                plan.add[#plan.add + 1] = target .. suffix
             end
         elseif s ~= receiver_script then
-            table.insert(plan.keep, s)
+            plan.keep[#plan.keep + 1] = s
         end
     end
     -- the sit scripts last, so the other scripts already run when they start
@@ -538,7 +691,7 @@ local function makePlan(id: string, info: Found): Plan
     end)
     for _, s in plan.add do
         if ll.GetInventoryType(s) ~= INVENTORY_SCRIPT then
-            table.insert(plan.missing, s)
+            plan.missing[#plan.missing + 1] = s
         end
     end
     return plan
@@ -573,14 +726,14 @@ local function migrateApply()
         if plan == nil then
             local prims: {Prim} = {}
             for _, id in foundOrder do
-                table.insert(prims, { id = id, label = found[id].label })
+                prims[#prims + 1] = { id = id, label = found[id].label }
             end
             askRemove("Migration complete! Sit and test every sitter, pose and prop.", prims)
             return
         end
         local object = K(plan.id)
         particles_on(object)
-        say("Migrating " .. plan.label .. " (" .. tostring(p) .. "/" .. tostring(#plans) .. ")")
+        say("Migrating " .. plan.label .. " (" .. p .. "/" .. #plans .. ")")
         local i = 0
         local function loadNext()
             i += 1
@@ -590,7 +743,7 @@ local function migrateApply()
                 -- as Update: scripts not running in a [BOX]
                 -- (MIGRATE_EXPECT: checked as MIGRATE_START, but not started. Before, a
                 -- [BOX] sent no list, so its AVsitter scripts were deleted unchecked.)
-                local isBox = ll.SubStringIndex(plan.label, "[BOX]") ~= nil
+                local isBox = string.find(plan.label, "[BOX]", 1, true) ~= nil
                 sendList("MIGRATE_REMOVE", plan.id, plan.remove)
                 sendList(if isBox then "MIGRATE_EXPECT" else "MIGRATE_START", plan.id, plan.add)
                 waiting = {
@@ -635,7 +788,7 @@ local function migratePlan()
             if #plan.missing > 0 then
                 sayList("  CANNOT migrate, this sender has no: ", plan.missing)
             else
-                table.insert(plans, plan)
+                plans[#plans + 1] = plan
             end
         end
     end
@@ -644,7 +797,7 @@ local function migratePlan()
         return
     end
     mode = "migrate-confirm"
-    openMenu("\nMigrate " .. tostring(#plans) .. " prim(s) to LuaSitter as listed in chat?"
+    openMenu("\nMigrate " .. #plans .. " prim(s) to LuaSitter as listed in chat?"
         .. "\n\nThe AVsitter scripts are deleted: take a copy of the furniture first.",
         { "APPLY", "CANCEL" }, function()
             finish("Migration cancelled (no answer).")
@@ -668,11 +821,11 @@ local function migratePush()
     local have = ll.GetInventoryType(receiver_script) == INVENTORY_SCRIPT
     local push: {Target} = {}
     for _, t in targets do
-        local theirs = L(ll.ParseStringKeepNulls(t.files, { "|" }, {}), 2)
+        local theirs = L(string.split(t.files, "|"), 2)
         if lsFound[t.id] and not have then
             -- it already has a LuaSitter receiver (perhaps under another name): it can migrate
         elseif not have or theirs ~= mine or theirs == NULL then
-            table.insert(push, t)
+            push[#push + 1] = t
         end
     end
     if #push > 0 and not have then
@@ -786,9 +939,13 @@ LLEvents:on("listen", function(chan: number, _name: string, id: uuid, msg: strin
     if chan ~= pin or ll.GetOwnerKey(id) ~= ll.GetOwner() then
         return
     end
-    local data = ll.ParseStringKeepNulls(msg, { "|" }, {})
+    local data = string.split(msg, "|")
     local cmd = data[1]
-    if cmd == "OBJECT_HERE" and (mode == "update-collect" or mode == "migrate-find") then
+    if mode == "update" then
+        if replacing and tostring(id) == replacing.id then
+            replaceAnswer(replacing, data)
+        end
+    elseif cmd == "OBJECT_HERE" and (mode == "update-collect" or mode == "migrate-find") then
         if inRadius(id) then
             -- FIX: merge the answers of one prim (one per OBJECT_SEARCH message, or an
             -- answer split by the receiver); each item once (the sender may ask again)
@@ -804,7 +961,7 @@ LLEvents:on("listen", function(chan: number, _name: string, id: uuid, msg: strin
             else
                 targetIds[sid] = true
                 t = { id = sid, files = "", names = {} }
-                table.insert(targets, t)
+                targets[#targets + 1] = t
             end
             for i = 2, #data, 2 do
                 local item = data[i]
@@ -833,11 +990,11 @@ LLEvents:on("listen", function(chan: number, _name: string, id: uuid, msg: strin
             if f == nil then
                 f = { label = L(data, 3), scripts = {} }
                 found[key] = f
-                table.insert(foundOrder, key)
+                foundOrder[#foundOrder + 1] = key
             end
             for i = 4, #data do
                 if data[i] ~= "" and table.find(f.scripts, data[i]) == nil then -- once (the sender may ask again)
-                    table.insert(f.scripts, data[i])
+                    f.scripts[#f.scripts + 1] = data[i]
                 end
             end
         end

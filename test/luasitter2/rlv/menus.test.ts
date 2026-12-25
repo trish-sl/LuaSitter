@@ -9,7 +9,11 @@ import { describe, it, expect } from 'vitest'
 import { loadLinkset } from '@rezless/vitest'
 import { buildFurniture, LS2_SCRIPTS, REGION } from '../../helpers/furniture.js'
 import type { Furniture, Avatar } from '../../helpers/furniture.js'
-import { answer, channelOf, lastRlv, NAK, near, openControl, type Options, relayAnswers, relayConfirms, relayed, relaySource, rlv, rlvDialogs, rules, saidLocal } from './_helpers.js'
+import { answer, channelOf, lastRlv, NAK, near, openControl, relayAnswers, relayConfirms, relayed, relaySource, rlv, rlvDialogs, rules, saidLocal } from './_helpers.js'
+import type { Options } from './_helpers.js'
+
+// numbers the avatars this file makes (rlvAvatar in _helpers.ts counts from 1)
+let n = 100
 
 const card = (settings: string) => `${settings}
 SITTER 0|Top
@@ -66,8 +70,6 @@ async function cage(settings: string, seats = 2) {
   f.start()
   return f
 }
-
-let n = 0
 
 async function rlvAvatar(f: Furniture, name: string, opts: { mode?: 'auto' | 'refuse' } = {}): Promise<Avatar> {
   n += 1

@@ -2,17 +2,7 @@
 import { describe, it, expect } from 'vitest'
 import { buildFurniture, LS2_SCRIPTS } from '../../helpers/furniture.js'
 import type { Furniture } from '../../helpers/furniture.js'
-
-async function oneSitter(card: string, animations = ['anim1', 'anim2', 'anim3']) {
-  const f = await buildFurniture({
-    sources: LS2_SCRIPTS,
-    scripts: ['[LS]sit'],
-    notecards: { LSpos: card },
-    animations,
-  })
-  f.start()
-  return f
-}
+import { oneSitter } from './_helpers.js'
 
 describe('LuaSitter2 pose link messages', () => {
   const card = `SITTER 0|Left

@@ -1,7 +1,8 @@
 // DUMP: the notecard in use, every pose, position, expression and camera, the round trip, and the vector
 // format of 90055 / 90056 and the DUMP.
 import { describe, it, expect } from 'vitest'
-import { buildFurniture, LS2_SCRIPTS } from '../../helpers/furniture.js'
+import { buildFurniture, LS2_SCRIPTS, OWNER } from '../../helpers/furniture.js'
+import { twoSets, SET1, SET2 } from '../_helpers.js'
 import type { Furniture } from '../../helpers/furniture.js'
 import { linked, type Opts } from './_helpers.js'
 
@@ -134,5 +135,29 @@ describe('[LS]sit: vectors in 90055, 90056 and DUMP', () => {
     f.click(alice, '[SAVE]')
     expect(f.playing(alice)).toEqual(['anim1'])
     expect(Object.values(f.scripts).filter((s) => s.crashed)).toEqual([])
+  })
+})
+
+describe('LuaSitter2 DUMP with two sets in one linkset', () => {
+  it('the [DUMP] of one set ([LS]adjuster in its prim) writes only that set\'s notecard', async () => {
+    const f = await twoSets({ set: ['[LS]adjuster'] })
+    const said = (link: number) => f.script('[LS]adjuster', link).chat.map((c) => c.text.replace(/^◆/, ''))
+    const before = [SET1, SET2].map((l) => said(l).length)
+    // the owner chooses [DUMP] in the menu of set 2: its [LS]sit sends 90100 from prim 4
+    f.linkset.deliverLinkMessage(SET2, -1, 90100, '0|[DUMP]|', OWNER)
+    f.settle(30_000)
+    expect(said(SET1).length).toBe(before[0]) // set 1's adjuster said nothing
+    const lines = body(said(SET2).slice(before[1]))
+    expect(lines).toContain('SET 2')
+    expect(lines).toContain('POSE Sit|b1')
+    expect(lines).toContain('POSE Other|b4')
+    expect(lines.filter((l) => /\|a\d/.test(l))).toEqual([])
+    // and set 1's [DUMP] its own
+    f.linkset.deliverLinkMessage(SET1, -1, 90100, '0|[DUMP]|', OWNER)
+    f.settle(30_000)
+    const one = body(said(SET1).slice(before[0]))
+    expect(one).toContain('SET 1')
+    expect(one).toContain('POSE Sit|a1')
+    expect(one.filter((l) => /\|b\d/.test(l))).toEqual([])
   })
 })

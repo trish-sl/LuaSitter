@@ -36,28 +36,20 @@ local function K(s: string?): uuid
     return touuid(s or "") or NULL_KEY
 end
 
-local function int(v: any): number
-    if type(v) == "number" then
-        return if v >= 0 then math.floor(v) else math.ceil(v)
+local function int(s: string): number
+    local n = tonumber(string.match(s, "^%s*([-+]?%d+)")) or 0
+    if n == 0 and #s > 2 then -- "0x1F": hexadecimal
+        local sign, hex = string.match(s, "^%s*([-+]?)0[xX](%x+)")
+        if hex then
+            n = tonumber(hex, 16) or 0
+            return if sign == "-" then -n else n
+        end
     end
-    local s = tostring(v or "")
-    local sign, hex = string.match(s, "^%s*([-+]?)0[xX](%x+)")
-    if hex then
-        local n = tonumber(hex, 16) or 0
-        return if sign == "-" then -n else n
-    end
-    return tonumber(string.match(s, "^%s*([-+]?%d+)")) or 0
+    return n
 end
 
-local function L(t: {any}, i: number): string
-    if i < 0 then
-        i = #t + 1 + i
-    end
-    local v = t[i]
-    if v == nil then
-        return ""
-    end
-    return tostring(v)
+local function L(t: {string}, i: number): string
+    return t[i] or ""
 end
 
 --------------------------------------------------------------------------
@@ -126,7 +118,7 @@ local function dialog(text: string, menu_items: {string})
     local n = #menu_items
     for _, r in { {n - 2, n}, {n - 5, n - 3}, {n - 8, n - 6}, {n - 11, n - 9} } do
         for i = math.max(r[1], 1), r[2] do
-            table.insert(ordered, menu_items[i])
+            ordered[#ordered + 1] = menu_items[i]
         end
     end
     ll.Dialog(ll.GetOwner(), product .. " " .. VERSION .. "\n\n" .. text, ordered, menu_channel)
@@ -172,8 +164,8 @@ LLEvents:on("link_message", function(sender: number, num: number, msg: string, i
             deny_menu(id)
         end
     elseif num == 90100 then
-        local data = ll.ParseString2List(msg, { "|" }, {})
-        if L(data, 2) == "[SECURITY]" then
+        if string.match(msg, "^|*[^|]+|+([^|]+)") == "[SECURITY]" then
+            local data = ll.ParseString2List(msg, { "|" }, {})
             if id == tostring(ll.GetOwner()) then
                 active_script_channel = int(L(data, 1))
                 active_sitter = L(data, 3)
@@ -232,7 +224,7 @@ LLEvents:on("listen", function(_chan: number, _name: string, id: uuid, msg: stri
 end)
 
 LLEvents:on("changed", function(change: number)
-    if bit32.band(change, CHANGED_LINK) ~= 0 then
+    if bit32.btest(change, CHANGED_LINK) then
         check_sitters()
     end
 end)

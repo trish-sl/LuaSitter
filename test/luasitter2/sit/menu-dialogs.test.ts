@@ -3,7 +3,7 @@
 import { describe, it, expect } from 'vitest'
 import { buildFurniture, LS2_SCRIPTS } from '../../helpers/furniture.js'
 import type { Furniture, Avatar } from '../../helpers/furniture.js'
-import { DEBUG_CHANNEL, debugChat, dialogErrors, linked } from './_helpers.js'
+import { DEBUG_CHANNEL, debugChat, dialogErrors, linked, card, anims } from './_helpers.js'
 
 const bytes = (s: string) => Buffer.byteLength(s, 'utf8')
 
@@ -55,22 +55,6 @@ async function build(card: string, opts: { scripts?: string[]; prims?: number; a
   opts.descs?.forEach((d, i) => { f.prims[i]!.description = d })
   f.start()
   return f
-}
-
-/** n sitters, each with SYNC Hug (hug_N) first, then POSE Relax (relax_N). */
-function card(n: number): string {
-  const lines: string[] = []
-  for (let i = 0; i < n; i++) {
-    lines.push(`SITTER ${i}|Seat${i}`, `SYNC Hug|hug_${i}`, `POSE Relax|relax_${i}`,
-      `{Hug}<${i},0,0.5><0,0,0>`, `{Relax}<${i},0,0.5><0,0,90>`)
-  }
-  return lines.join('\n')
-}
-
-function anims(n: number): string[] {
-  const a: string[] = []
-  for (let i = 0; i < n; i++) a.push(`hug_${i}`, `relax_${i}`)
-  return a
 }
 
 interface Opts {

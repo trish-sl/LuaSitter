@@ -132,3 +132,35 @@ describe('LuaSitter2 [LS]plugins favourites', () => {
     expect(told(f, alice).at(-1)).toBe('No favs found for this seat')
   })
 })
+
+describe('favourites with long names', () => {
+  it('names over 24 bytes are shortened on the button, and each button plays its own pose (FIX)', async () => {
+    const names = ['ひざまくらでおやすみ', 'ひざまくらでおやすむ', 'Short']
+    const f = await buildFurniture({
+      sources: LS2_SCRIPTS, scripts: ['[LS]sit', '[LS]plugins'], animations: ['anim1', 'anim2', 'anim3'],
+      notecards: { LSpos: ['SITTER 0', ...names.flatMap((n, i) => [`POSE ${n}|anim${i + 1}`, `{${n}}<0,0,0.5><0,0,0>`])].join('\n') },
+    })
+    f.start()
+    const alice = f.avatar('Alice')
+    f.sit(alice)
+    for (const n of names) {
+      f.broadcast(90000, n, alice.key)
+      f.settle(2_000)
+      f.broadcast(90401, '', alice.key)
+      f.settle(1_000)
+    }
+    const played: string[] = []
+    for (let i = 0; i < 3; i++) {
+      f.broadcast(90403, '', alice.key)
+      f.settle(1_000)
+      const d = f.lastDialog(alice)
+      expect(d.script).toBe('[LS]plugins')
+      const buttons = d.buttons.filter((b) => b !== '[BACK]')
+      expect(buttons.every((b) => Buffer.byteLength(b) <= 24)).toBe(true)
+      f.click(alice, buttons[i]!)
+      f.settle(2_000)
+      played.push(...f.playing(alice))
+    }
+    expect(played.sort()).toEqual(['anim1', 'anim2', 'anim3'])
+  })
+})

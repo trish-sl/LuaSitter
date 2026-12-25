@@ -39,9 +39,9 @@ LLEvents:on("listen", function(_channel: number, _name: string, _id: uuid, _msg:
         local key = ll.GetLinkKey(index)
         if ll.GetAgentSize(key) == ZERO_VECTOR then
             local prim_name = ll.GetLinkName(index)
-            if string.find(ll.ToLower(prim_name), "ring", 1, true) then
-                table.insert(found, prim_name)
-                table.insert(found, tostring(key))
+            if string.find(string.lower(prim_name), "ring", 1, true) then
+                found[#found + 1] = prim_name
+                found[#found + 1] = tostring(key)
             end
         end
         index += 1

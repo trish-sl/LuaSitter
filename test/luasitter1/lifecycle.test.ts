@@ -60,6 +60,8 @@ describe('LuaSitter1 lifecycle', () => {
     const o = takeAndRez(f.world, f.linkset)
     const wa = f.world.avatars.find((a) => a.key === alice.key)!
     expect(wa.sittingOn).toBeFalsy()
+    // the pose stopped with the taken object (a quarter second after the take, as in Second Life; rezless 0.21)
+    expect(f.playing(alice)).toEqual([])
     expect(f.world.sitAvatar(wa, o.prims[0]!)).toBe(true)
     o.advanceTime(2_000)
     const sit = o.allScripts().find((s) => s.scriptName === 'LSsit')!

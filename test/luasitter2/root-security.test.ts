@@ -1,9 +1,9 @@
 // [LS]root-security: Sit and Menu access (ALL, OWNER, GROUP), the security menu, touches handed on to
 // other scripts, and changes while avatars are seated.
 import { describe, it, expect } from 'vitest'
-import { buildFurniture, LS2_SCRIPTS, OWNER } from '../helpers/furniture.js'
-import type { Furniture } from '../helpers/furniture.js'
-import { build, owner, twoSitters } from './_helpers.js'
+import { buildFurniture, GROUP, LS2_SCRIPTS, OTHER_GROUP, OWNER } from '../helpers/furniture.js'
+import type { Avatar, Furniture } from '../helpers/furniture.js'
+import { build, owner, twoSitters, twoSets, SET1, SET2 } from './_helpers.js'
 
 const CARD = `MTYPE 1
 SITTER 0
@@ -155,7 +155,9 @@ describe('LuaSitter2 [LS]root-security: GROUP access', () => {
     const f = await furniture()
     const alice = f.avatar('Alice') // in the object's group
     const bob = f.avatar('Bob') // not
-    f.script('[LS]root-security').mock('llSameGroup', (_ctx, args) => (String(args[0]).toLowerCase() === alice.key ? 1 : 0))
+    f.setGroup(GROUP)
+    f.wearTag(alice, GROUP)
+    f.wearTag(bob, OTHER_GROUP)
     openSecurity(f)
     f.click(owner, 'Sit')
     expect(f.lastDialog(owner).buttons.sort()).toEqual(['ALL', 'GROUP', 'OWNER'])
@@ -177,7 +179,9 @@ describe('LuaSitter2 [LS]root-security: GROUP access', () => {
     const f = await furniture()
     const alice = f.avatar('Alice')
     const bob = f.avatar('Bob')
-    f.script('[LS]root-security').mock('llSameGroup', (_ctx, args) => (String(args[0]).toLowerCase() === alice.key ? 1 : 0))
+    f.setGroup(GROUP)
+    f.wearTag(alice, GROUP)
+    f.wearTag(bob, OTHER_GROUP)
     openSecurity(f)
     f.click(owner, 'Menu')
     f.click(owner, 'GROUP')
@@ -188,6 +192,76 @@ describe('LuaSitter2 [LS]root-security: GROUP access', () => {
     expect(f.lastDialog(alice).buttons).toContain('Sit1')
     f.touch(bob)
     expect(f.lastDialog(bob).message).toContain('Sorry, Menu access is set to: GROUP')
+  })
+
+  /** Set "Sit" or "Menu" access to GROUP as the owner, who then stands up. */
+  function groupOnly(f: Furniture, what: 'Sit' | 'Menu') {
+    openSecurity(f)
+    f.click(owner, what)
+    f.click(owner, 'GROUP')
+    f.stand(owner)
+  }
+
+  it('Menu access GROUP follows the active group while seated', async () => {
+    const f = await furniture()
+    const alice = f.avatar('Alice')
+    f.setGroup(GROUP)
+    f.wearTag(alice, GROUP)
+    groupOnly(f, 'Menu')
+    f.sit(alice)
+    f.touch(alice)
+    expect(f.lastDialog(alice).buttons).toContain('Sit1')
+    f.wearTag(alice, OTHER_GROUP) // another tag: not a member any more
+    f.touch(alice)
+    expect(f.lastDialog(alice).message).toContain('Sorry, Menu access is set to: GROUP')
+    expect(unsat(f)).not.toContain(alice.key) // Sit access is ALL
+    f.wearTag(alice, GROUP)
+    f.touch(alice)
+    expect(f.lastDialog(alice).buttons).toContain('Sit1')
+  })
+
+  it('a sitter who changes group is unseated at the next seat change, not before', async () => {
+    const f = await furniture()
+    const alice = f.avatar('Alice')
+    const bob = f.avatar('Bob')
+    f.setGroup(GROUP)
+    f.wearTag(alice, GROUP)
+    f.wearTag(bob, GROUP)
+    groupOnly(f, 'Sit')
+    f.sit(alice)
+    f.wearTag(alice, OTHER_GROUP)
+    f.settle(5_000)
+    expect(unsat(f)).not.toContain(alice.key)
+    f.sit(bob)
+    expect(unsat(f)).toContain(alice.key)
+    expect(unsat(f)).not.toContain(bob.key)
+  })
+
+  it('furniture without a group: GROUP lets in avatars without an active group only', async () => {
+    const f = await furniture()
+    const alice = f.avatar('Alice') // no tag, as the furniture: llSameGroup is true
+    const bob = f.avatar('Bob')
+    f.wearTag(bob, GROUP)
+    groupOnly(f, 'Sit')
+    f.sit(alice)
+    f.sit(bob)
+    expect(unsat(f)).not.toContain(alice.key)
+    expect(unsat(f)).toContain(bob.key)
+  })
+
+  it('a click released after its avatar logged off gives no menu; the next one does', async () => {
+    const f = await furniture()
+    const alice = f.avatar('Alice')
+    f.sit(owner)
+    const before = f.dialogsFor(alice).length
+    f.press(alice)
+    f.logOff(alice)
+    f.release(alice)
+    expect(f.dialogsFor(alice)).toHaveLength(before)
+    f.logOn(alice)
+    f.sit(alice)
+    f.touch(alice)
+    expect(f.lastDialog(alice).buttons).toContain('Sit1')
   })
 })
 
@@ -443,4 +517,57 @@ describe('[LS]root-security', () => {
     expect(f.lastDialog(owner).message).toContain('Menu access: ALL')
     expect(f.linked().filter((m) => m.num === 90033)).toHaveLength(1)
   })
+})
+
+describe('LuaSitter2 [LS]root-security with two sets in one linkset', () => {
+  it('a sitter touching any prim gets the menu of the set it sits in, once', async () => {
+    const f = await twoSets({ root: ['[LS]root-security'], set: ['[LS]select'] })
+    const [alice, carol] = ['Alice', 'Carol'].map((n) => f.avatar(n))
+    f.sit(alice!, SET1)
+    f.sit(carol!, SET2)
+    const touched = (av: Avatar, link: number) => {
+      const n = f.dialogsFor(av).length
+      f.touch(av, link)
+      f.settle(1_500)
+      return f.dialogsFor(av).slice(n).map((d) => [d.script, d.link])
+    }
+    expect(touched(alice!, SET2)).toEqual([['[LS]sit', SET1]])
+    expect(touched(alice!, 1)).toEqual([['[LS]sit', SET1]])
+    expect(touched(carol!, SET1)).toEqual([['[LS]sit', SET2]])
+    expect(touched(carol!, 1)).toEqual([['[LS]sit', SET2]])
+  })
+})
+
+describe('[LS]root-security: Menu access after a notecard is saved', () => {
+  const OWN = 'POSE Sit1|anim1\n{Sit1}<0,-0.3,0.5><0,0,0>'
+  const CARD0 = 'SITTER 0\nPOSE Sit1|anim1\n{Sit1}<0,0.3,0.5><0,0,0>\nSITTER 1\n' + OWN
+  for (const own of [false, true]) {
+    for (const reader of ['fast', 'dataserver']) {
+      it(`a refused sitter gets no menu after ${own ? 'its own notecard' : 'LSpos'} is saved (${reader} reader)`, async () => {
+        const f = await buildFurniture({
+          sources: LS2_SCRIPTS, scripts: ['[LS]sit', '[LS]sit 1', '[LS]root-security'], prims: 2, animations: ['anim1'],
+          notecards: { LSpos: CARD0, ...(own ? { 'LSpos sitter 1': OWN } : {}) },
+        })
+        if (reader === 'dataserver') for (const s of f.allScripts()) s.mock('llGetNotecardLineSync', () => '\n\x15\n')
+        f.start()
+        f.settle(5_000)
+        const alice = f.avatar('Alice')
+        f.sit(owner)
+        f.sit(alice)
+        f.touch(owner)
+        f.click(owner, '[ADJUST]')
+        f.click(owner, '[SECURITY]')
+        f.click(owner, 'Menu')
+        f.click(owner, 'OWNER')
+        const menus = () => f.dialogsFor(alice).filter((d) => d.script.startsWith('[LS]sit')).length
+        const n = menus()
+        f.setNotecard(own ? 'LSpos sitter 1' : 'LSpos', (own ? OWN : CARD0) + '\n')
+        f.settle(8_000)
+        f.stand(alice)
+        f.sit(alice)
+        f.settle(3_000)
+        expect(menus() - n).toBe(0)
+      })
+    }
+  }
 })

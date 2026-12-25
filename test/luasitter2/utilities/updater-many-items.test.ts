@@ -5,7 +5,7 @@ import { loadLinkset, makeInventoryItem, InventoryType } from '@rezless/vitest'
 import path from 'node:path'
 import { buildFurniture, INERT, LS2_SCRIPTS, OWNER, REGION, REPO } from '../../helpers/furniture.js'
 import type { Furniture } from '../../helpers/furniture.js'
-import { ARCHIVE, type Item, names, owner, PIN, RECEIVER } from './_helpers.js'
+import { ARCHIVE, type Item, names, owner, PIN, RECEIVER, senderNear } from './_helpers.js'
 
 const LSL_RECEIVER = ARCHIVE + 'Utilities/Updater/update-receiver.lsl'
 
@@ -54,31 +54,6 @@ async function bigFurniture(receiver: string) {
   return { f, items }
 }
 
-/** A sender object at the furniture (or `dx` m east): the sender script, scripts by source, and items. */
-async function senderNear(f: Furniture, opts: { dx?: number; scripts?: Record<string, string | typeof INERT>; items?: Item[] } = {}) {
-  const scripts = [{ name: 'LS-update-sender', source: path.normalize(LS2_SCRIPTS['LS-update-sender']!) as string | typeof INERT }]
-  for (const [name, source] of Object.entries(opts.scripts ?? {})) {
-    scripts.push({ name, source: typeof source === 'string' ? path.normalize(source) : source })
-  }
-  const l = await loadLinkset({
-    world: f.world, region: REGION, owner: OWNER, position: { x: 128 + (opts.dx ?? 0), y: 128, z: 25 },
-    prims: [{ name: 'Sender', scripts, inventory: opts.items ?? [] }],
-  })
-  const s = l.scripts['LS-update-sender']!
-  s.start()
-  f.settle(1_000)
-  const touch = () => {
-    l.linkset.touch(1, { avatar: owner })
-    f.settle(1_000)
-  }
-  const choose = (button: string, wait = 1_000) => {
-    s.answerDialog(button, { name: owner.name })
-    f.settle(wait)
-  }
-  const told = () => s.chat.filter((c) => c.channel === 0).map((c) => c.text)
-  return { l, s, touch, choose, told }
-}
-
 const bytes = (s: string) => Buffer.byteLength(s, 'utf8')
 
 /** The receiver's OBJECT_HERE answers to one search said by an object (no avatar chat limit). */
@@ -118,10 +93,10 @@ describe('Update with many items', () => {
     const answers = f.script(RECEIVER).chat.filter((c) => c.channel === PIN && c.text.startsWith('OBJECT_HERE')).map((c) => c.text)
     expect(new Set(answers).size).toBeGreaterThan(1) // the LSL receiver answers each search
     for (const a of answers) expect(enc.encode(a).length).toBeLessThanOrEqual(1024)
-    // one prim, processed once: only the new LSpos (and the receiver, which drops the objects, and the prop again)
+    // one prim, processed once: only the new LSpos and the receiver; the prop is the same and stays
     expect(u.told()).toContain('Found 1 prims...')
     const sent = u.told().filter((t) => t.startsWith('Sending: ')).map((t) => t.replace(/ to .*$/, ''))
-    expect(sent.sort()).toEqual(['Sending: LSpos', `Sending: ${RECEIVER}`, 'Sending: ball'].sort())
+    expect(sent.sort()).toEqual(['Sending: LSpos', `Sending: ${RECEIVER}`].sort())
     expect(names(f)).toContain('ball')
   })
 

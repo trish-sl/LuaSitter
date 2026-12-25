@@ -527,3 +527,20 @@ describe('[LS]adjuster: sold in place', () => {
     expect(linked(f, 90298)).toHaveLength(1)
   })
 })
+
+describe('[LS]adjuster: naming a SYNC pose for many sitters', () => {
+  it('the name box opens however long the animation names are (FIX)', async () => {
+    const long = (i: number) => `${i}_` + 'x'.repeat(58)
+    const card = Array.from({ length: 10 }, (_, i) => `SITTER ${i}\nPOSE Sit|anim1\n{Sit}<${i},0,0.5><0,0,0>`).join('\n')
+    const f = await workshop({ card, sitters: 10, animations: ['anim1', ...Array.from({ length: 3 }, (_, i) => long(i))] })
+    newMenu(f)
+    f.click(owner, '[SYNC]')
+    for (let i = 0; i < 10; i++) f.click(owner, '2')
+    f.settle(2_000)
+    const box = adjuster(f).callsOf('llTextBox').at(-1)!
+    const text = String(box.args[1])
+    expect(text).toContain('SITTER 5:')
+    expect(Buffer.byteLength(text)).toBeLessThan(512)
+    expect(adjuster(f).chat.filter((c) => c.text.includes('llTextBox'))).toEqual([])
+  })
+})

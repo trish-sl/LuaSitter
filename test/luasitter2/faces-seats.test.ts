@@ -4,7 +4,7 @@ import { describe, it, expect } from 'vitest'
 import { addScript } from '@rezless/vitest'
 import { buildFurniture, LS2_SCRIPTS, INERT } from '../helpers/furniture.js'
 import type { Furniture, Avatar } from '../helpers/furniture.js'
-import { CARD, expressions, FRAME, furniture } from './_helpers.js'
+import { CARD, expressions, FRAME, furniture, setCard, twoSets } from './_helpers.js'
 
 const POSES = `SITTER 0
 POSE Sit1|anim1
@@ -344,5 +344,25 @@ describe('[LS]faces with the sit scripts', () => {
     f.settle(2_000)
     expect(f.playing(alice)).toEqual([])
     expect(f.playing(bob)).toEqual([])
+  })
+})
+
+describe('LuaSitter2 [LS]faces with two sets in one linkset', () => {
+  it('each set\'s [LS]faces plays the expressions of its own notecard on its own sitters only', async () => {
+    const card = (set: number, a: string) => setCard(set, a).replace('SITTER 1', `ANIM Sit|${a}face|2\nSITTER 1`)
+    const f = await twoSets({ set: ['[LS]faces'], cards: [card(1, 'a'), card(2, 'b')], variants: ['face'] })
+    const avs = ['Alice', 'Bob', 'Carol', 'Dan'].map((n) => f.avatar(n))
+    avs.forEach((av, i) => f.sit(av, i + 2))
+    f.settle(3_000)
+    // sitter 0 of each set has an ANIM line for Sit; the expression is its own set's animation
+    const started = (av: Avatar) => [...new Set(expressions(f, av).filter((e) => e.startsWith('+')))]
+    expect(avs.map(started)).toEqual([['+aface'], [], ['+bface'], []])
+    expect(f.playing(avs[0]!)).toContain('aface')
+    expect(f.playing(avs[2]!)).toContain('bface')
+    // a stand in set 1 stops set 1's expression only
+    f.stand(avs[0]!)
+    f.settle(2_000)
+    expect(f.playing(avs[0]!)).toEqual([])
+    expect(f.playing(avs[2]!)).toContain('bface')
   })
 })

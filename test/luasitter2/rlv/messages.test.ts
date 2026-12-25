@@ -6,60 +6,7 @@
 // itself). The tests "with real relays" use a minimal RLV relay worn by the avatar and rezless's RLV
 // viewer (Firestorm RLVa profile), and check the restrictions on the captive's viewer.
 import { describe, it, expect } from 'vitest'
-import { buildFurniture, LS2_SCRIPTS } from '../../helpers/furniture.js'
-import { answer, hover, lastRlv, NAK, near, type Options, relayConfirms, relayed, rlvDialogs, saidLocal } from './_helpers.js'
-
-const SEAT = (n: number) => `SITTER ${n}
-POSE Wait|wait
-POSE Dom1|dom
-POSE Sub1|sub
-POSE Other|other
-{Wait}<0,0.3,0.5><0,0,0>
-{Dom1}<0,0.3,0.5><0,0,0>
-{Sub1}<0,0.3,0.5><0,0,0>
-{Other}<0,0.3,0.5><0,0,0>`
-
-/** A pose notecard with RLV settings and one SITTER section per role. */
-const card = (settings: string, seats = 2) =>
-  [settings, ...Array.from({ length: seats }, (_, i) => SEAT(i))].join('\n')
-
-/**
- * [LS]sit per seat, [LS]root-RLV, [LS]root-control and [LS]root-security (touches go
- * through it, as in every RLV build). The avatars stand 2 m from the furniture, in
- * range of the relay search (20 m).
- */
-async function furniture(settings: string, opts: Options = {}) {
-  const seats = opts.seats ?? 2
-  const sits = ['[LS]sit', ...Array.from({ length: seats - 1 }, (_, i) => `[LS]sit ${i + 1}`)]
-  const f = await buildFurniture({
-    sources: LS2_SCRIPTS,
-    scripts: opts.scripts ?? [...sits, '[LS]root-RLV', '[LS]root-control', '[LS]root-security', ...(opts.extra ?? [])],
-    prims: seats,
-    notecards: { [opts.cardName ?? 'LSpos']: card(settings, seats) },
-    animations: ['wait', 'dom', 'sub', 'other'],
-  })
-  if (opts.nak) f.script('[LS]root-RLV').mock('llGetNotecardLineSync', () => NAK)
-  f.start()
-  return f
-}
-
-/** Bob sits and is captured (ONSIT CAPTURE, in the S seat); Alice sits in the D seat and opens Bob's RLV menu. */
-async function aliceControlsBob(settings = 'ROLES D|S', opts: Options = {}) {
-  const f = await furniture(settings, opts)
-  const bob = f.avatar('Bob')
-  const alice = f.avatar('Alice')
-  f.sit(bob)
-  f.settle(5_000)
-  relayConfirms(f, bob)
-  f.sit(alice)
-  f.settle(3_000)
-  const open = () => {
-    f.broadcast(90100, `0|Control...|${bob.key}`, alice.key) // "RLV ▸" in Alice's pose menu, with Bob's menu
-    f.settle(3_000) // no answer to the relay check: the menu comes after 2 s
-  }
-  open()
-  return { f, bob, alice, open }
-}
+import { answer, hover, lastRlv, near, relayConfirms, relayed, rlvDialogs, saidLocal, furniture, aliceControlsBob } from './_helpers.js'
 
 describe('LuaSitter2 [LS]root-RLV touches (90012)', () => {
   it('a captive touching gets "captives can\'t access the menu"; with SUBCONTROL 1 they get the menu', async () => {

@@ -67,7 +67,7 @@ end
 local card_sig = cardSig()
 
 local function trim(s: string?): string
-    return ll.StringTrim(s or "", STRING_TRIM)
+    return string.match(s or "", "^%s*(.*%S)") or ""
 end
 
 local function isKey(s: string): boolean
@@ -102,7 +102,7 @@ local problems: {string} = {}
 local optionLine: {[string]: number} = {}   -- first line of each OPTION / TOGGLE (for name clashes)
 
 local function problem(line: number, text: string)
-    table.insert(problems, "line " .. tostring(line) .. ": " .. text)
+    problems[#problems + 1] = "line " .. line .. ": " .. text
 end
 
 --------------------------------------------------------------------------
@@ -130,13 +130,13 @@ local function linksOf(prim: string): {number}
     local out = {}
     local n = primCount()
     if prim == "*" or (n <= 1 and (prim == "root" or prim == ll.GetObjectName())) then
-        table.insert(out, ll.GetLinkNumber())
+        out[#out + 1] = ll.GetLinkNumber()
     elseif prim == "root" then
-        table.insert(out, LINK_ROOT)
+        out[#out + 1] = LINK_ROOT
     elseif n > 1 then
         for link = 1, n do
             if ll.GetLinkName(link) == prim then
-                table.insert(out, link)
+                out[#out + 1] = link
             end
         end
     end
@@ -152,7 +152,7 @@ local function addRef(line: number, name: string, toggle: boolean): boolean
         problem(line, "no option name.")
         return false
     end
-    table.insert(refs, { line = line, name = name, toggle = toggle })
+    refs[#refs + 1] = { line = line, name = name, toggle = toggle }
     return true
 end
 
@@ -163,7 +163,7 @@ local function parseLine(data: string, line: number)
     end
     local command, rest = string.match(data, "^(%S+)%s*(.*)$")
     command = command or ""
-    local parts = ll.ParseStringKeepNulls(rest or "", { "|" }, {})
+    local parts = string.split(rest or "", "|")
     for i, p in parts do
         parts[i] = trim(p)
     end
@@ -195,7 +195,7 @@ local function parseLine(data: string, line: number)
                     problem(line, "face " .. f .. " (faces are 0 to 7).")
                     return
                 end
-                table.insert(faces, face)
+                faces[#faces + 1] = face
             end
         else
             prim = text
@@ -234,7 +234,7 @@ local function parseLine(data: string, line: number)
                         n = {}
                         break
                     end
-                    table.insert(n, x)
+                    n[#n + 1] = x
                 end
                 if word == "texture" then
                     if value == "" or not (isKey(value) or ll.GetInventoryType(value) == INVENTORY_TEXTURE) then
@@ -334,7 +334,7 @@ local function parseLine(data: string, line: number)
         local list = {}
         for i = 2, #parts do
             if addRef(line, parts[i], false) then
-                table.insert(list, parts[i])
+                list[#list + 1] = parts[i]
             end
         end
         TOGGLES[first] = list
@@ -379,7 +379,7 @@ local function parseLine(data: string, line: number)
         table.insert(BUTTONS[num], { name = parts[2], msg = if #parts >= 3 then parts[3] else nil })
     elseif command == "EMPTY" then
         if addRef(line, first, false) then
-            table.insert(EMPTY, first)
+            EMPTY[#EMPTY + 1] = first
         end
     else
         problem(line, "unknown line \"" .. ll.GetSubString(data, 1, 40) .. "\" (OPTION, TOGGLE, POSE, BUTTON, EMPTY; # for comments).")
@@ -405,8 +405,8 @@ local function applyOption(name: string, fromPose: boolean)
             local faces = if #t.faces == 0 then ALL_FACES else t.faces
             for _, link in linksOf(t.prim) do
                 local start = #rules
-                table.insert(rules, PRIM_LINK_TARGET)
-                table.insert(rules, link)
+                rules[#rules + 1] = PRIM_LINK_TARGET
+                rules[#rules + 1] = link
                 for _, face in faces do
                     if t.color and t.alpha then
                         table.move({ PRIM_COLOR, face, t.color, t.alpha }, 1, 4, #rules + 1, rules)
@@ -508,7 +508,7 @@ LLEvents:on("link_message", function(_sender: number, num: number, msg: string, 
         return
     end
     if num == 90045 then
-        local data = ll.ParseStringKeepNulls(msg, { "|" }, {})
+        local data = string.split(msg, "|")
         local sitter = tostring(tonumber(data[1]) or 0)
         local pose = data[2] or ""
         local list = POSES[pose .. "|" .. sitter] or POSES[pose .. "|*"]
@@ -532,13 +532,13 @@ LLEvents:on("link_message", function(_sender: number, num: number, msg: string, 
 end)
 
 LLEvents:on("changed", function(change: number)
-    if bit32.band(change, CHANGED_INVENTORY) ~= 0 then
+    if bit32.btest(change, CHANGED_INVENTORY) then
         -- the notecard changed, or a texture / sound it missed may have been added
         if cardSig() ~= card_sig or hadProblems then
             ll.ResetScript()
         end
     end
-    if bit32.band(change, CHANGED_LINK) ~= 0 then
+    if bit32.btest(change, CHANGED_LINK) then
         linkCache = {}
         ruleCache = {}
         local now = ll.GetNumberOfPrims() > primCount()
@@ -576,10 +576,10 @@ else
         -- report the problems
         if #problems > 0 then
             hadProblems = true
-            print(SCRIPT .. ": " .. tostring(#problems) .. " problem(s) in the notecard \"" .. CARD .. "\":")
+            print(SCRIPT .. ": " .. #problems .. " problem(s) in the notecard \"" .. CARD .. "\":")
             for i, p in problems do
                 if i > MAX_PROBLEMS then
-                    print("... and " .. tostring(#problems - MAX_PROBLEMS) .. " more.")
+                    print("... and " .. (#problems - MAX_PROBLEMS) .. " more.")
                     break
                 end
                 print(p)
@@ -588,32 +588,24 @@ else
         problems = {}
         loaded = true
     end
-    local function pump()
-        while true do
-            local data = ll.GetNotecardLineSync(CARD, line)
-            if data == NAK then
-                query = ll.GetNotecardLine(CARD, line)
-                return
-            elseif data == EOF then
+    -- data = the text of that line; goes on with the next lines until one is not cached by the
+    -- simulator (NAK): that one is asked for and comes as a dataserver event
+    local function read(data: string)
+        while data ~= NAK do
+            if data == EOF then
                 done()
                 return
             end
             parseLine(data, line)
             line += 1
+            data = ll.GetNotecardLineSync(CARD, line)
         end
+        query = ll.GetNotecardLine(CARD, line)
     end
     handler = LLEvents:on("dataserver", function(qid: uuid, data: string)
-        if qid ~= query then
-            return
+        if qid == query then
+            read(data)
         end
-        query = nil
-        if data == EOF then
-            done()
-            return
-        end
-        parseLine(data, line)
-        line += 1
-        pump()
     end)
-    pump()
+    read(ll.GetNotecardLineSync(CARD, line))
 end

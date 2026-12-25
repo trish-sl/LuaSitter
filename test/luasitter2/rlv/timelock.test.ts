@@ -9,7 +9,11 @@ import { describe, it, expect } from 'vitest'
 import { loadLinkset } from '@rezless/vitest'
 import { buildFurniture, LS2_SCRIPTS, REGION } from '../../helpers/furniture.js'
 import type { Furniture, Avatar } from '../../helpers/furniture.js'
-import { answer, hover, lastRlv, NAK, openControl, type Options, RELAY_CHANNEL, relaySource, rlv, rlvDialogs, rules } from './_helpers.js'
+import { answer, hover, lastRlv, NAK, openControl, RELAY_CHANNEL, relaySource, rlv, rlvDialogs, rules, rlvAvatar } from './_helpers.js'
+import type { Options } from './_helpers.js'
+
+// numbers the avatars this file makes (rlvAvatar in _helpers.ts counts from 1)
+let n = 100
 
 const SEAT = (n: number) => `SITTER ${n}
 POSE Wait|wait
@@ -35,35 +39,11 @@ async function cage(settings: string, seats = 2) {
   return f
 }
 
-let n = 0
-
-/** An avatar with an RLVa viewer, wearing `relays` relays, 2 m from the furniture. */
-async function rlvAvatar(f: Furniture, name: string, opts: { relays?: number; mode?: 'auto' | 'refuse' } = {}): Promise<Avatar> {
-  n += 1
-  const av = { key: `00000000-0000-0000-0000-0000000f${n.toString(16).padStart(4, '0')}`, name: `${name} Resident` }
-  f.world.addAvatar({
-    region: REGION, key: av.key, username: `${name.toLowerCase()}.resident`, name: av.name,
-    position: { x: 128, y: 126, z: 25 }, viewer: { profile: 'rlva' },
-  })
-  for (let i = 0; i < (opts.relays ?? 1); i++) {
-    const relay = await loadLinkset({
-      world: f.world,
-      region: REGION,
-      owner: av.key,
-      position: { x: 128, y: 126, z: 25 },
-      prims: [{ name: `Relay ${i + 1}`, scripts: [{ name: 'relay', source: { source: relaySource(opts.mode ?? 'auto'), filename: `rlv-relay-${opts.mode ?? 'auto'}.luau` } }] }],
-    })
-    relay.linkset.attachToAvatar(av.key, i === 0 ? 39 : 2) // neck, skull
-    relay.linkset.startAll()
-  }
-  f.settle(500)
-  return av
-}
-
 const saidLocal = (f: Furniture) => rlv(f).chat.filter((c) => c.channel === 0).map((c) => c.text)
 
 /** Relay commands said by the furniture to an avatar (after "RLV,<key>,"). */
 const relayed = (f: Furniture, av: Avatar) => rlv(f).chat
+
   .filter((c) => c.channel === RELAY_CHANNEL && c.text.startsWith(`RLV,${av.key},`))
   .map((c) => c.text.slice(`RLV,${av.key},`.length))
 

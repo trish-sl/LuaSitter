@@ -28,6 +28,7 @@
     (upstream: at most 12).
   - The "unsit everyone" loop after reading is bounded (no endless loop if
     an avatar cannot be unseated), and paced by a timer instead of llSleep.
+  - FIX: seat names over 24 bytes are shortened on the button (the whole menu failed).
 ]]
 
 local product_and_version = "LuaSitter LSselect 3.0-lua1"
@@ -54,31 +55,27 @@ local function K(s: string?): uuid
     return touuid(s or "") or NULL_KEY
 end
 
-local function int(v: any): number
-    if type(v) == "number" then
-        return if v >= 0 then math.floor(v) else math.ceil(v)
-    end
-    local s = tostring(v or "")
-    local sign, hex = string.match(s, "^%s*([-+]?)0[xX](%x+)")
-    if hex then
-        local n = tonumber(hex, 16) or 0
-        return if sign == "-" then -n else n
-    end
-    return tonumber(string.match(s, "^%s*([-+]?%d+)")) or 0
-end
-
-local function L(t: { any }, i: number): string
-    local v = t[i]
-    return if v == nil then "" else tostring(v)
-end
-
-local function orderButtons(b: { string }): { string }
-    local out = {}
-    -- rows of three from the end: n-2..n, n-5..n-3, n-8..n-6, n-11..n-9
-    for hi = #b, #b - 9, -3 do
-        for i = math.max(hi - 2, 1), hi do
-            table.insert(out, b[i])
+local function int(s: string): number
+    local n = tonumber(string.match(s, "^%s*([-+]?%d+)")) or 0
+    if n == 0 and #s > 2 then -- "0x1F": hexadecimal
+        local sign, hex = string.match(s, "^%s*([-+]?)0[xX](%x+)")
+        if hex then
+            n = tonumber(hex, 16) or 0
+            return if sign == "-" then -n else n
         end
+    end
+    return n
+end
+
+local function trim(s: string): string
+    return string.match(s, "^%s*(.*%S)") or ""
+end
+
+local function orderButtons(b: {string}): {string}
+    -- rows of 3 from the end (the last 12 buttons at most), top row first
+    local out = {}
+    for last = #b, #b - 9, -3 do
+        table.move(b, math.max(last - 2, 1), last, #out + 1, out)
     end
     return out
 end
@@ -87,41 +84,27 @@ local function readNotecard(name: string, onLine: (string, number) -> (), onDone
     local lineNo = 1
     local query: uuid? = nil
     local handler: any = nil
-    local function finish()
-        if handler then
-            LLEvents:off("dataserver", handler)
-            handler = nil
-        end
-        onDone(lineNo - 1)
-    end
-    local function pump()
-        while true do
-            local data = ll.GetNotecardLineSync(name, lineNo)
-            if data == NAK then
-                query = ll.GetNotecardLine(name, lineNo)
-                return
-            elseif data == EOF then
-                finish()
+    -- data = line lineNo; goes on with the next lines until one is not cached by the
+    -- simulator (NAK): that one is asked for and comes as a dataserver event
+    local function read(data: string)
+        while data ~= NAK do
+            if data == EOF then
+                LLEvents:off("dataserver", handler)
+                onDone(lineNo - 1)
                 return
             end
             onLine(data, lineNo)
             lineNo += 1
+            data = ll.GetNotecardLineSync(name, lineNo)
         end
+        query = ll.GetNotecardLine(name, lineNo)
     end
     handler = LLEvents:on("dataserver", function(qid: uuid, data: string)
-        if qid ~= query then
-            return
+        if qid == query then
+            read(data)
         end
-        query = nil
-        if data == EOF then
-            finish()
-            return
-        end
-        onLine(data, lineNo)
-        lineNo += 1
-        pump()
     end)
-    pump()
+    read(ll.GetNotecardLineSync(name, lineNo))
 end
 
 local function Owner_Say(say: string)
@@ -178,14 +161,36 @@ local function pageOf(items: {string}, fixed: {string}, page: number): ({string}
     page %= pages
     table.move(items, page * per + 1, math.min(page * per + per, #items), 1, out)
     while #out < per do
-        table.insert(out, " ")
+        out[#out + 1] = " "
     end
     table.move(fixed, 1, #fixed, #out + 1, out)
-    table.insert(out, PAGE_PREV)
-    table.insert(out, PAGE_NEXT)
+    out[#out + 1] = PAGE_PREV
+    out[#out + 1] = PAGE_NEXT
     return out, page
 end
 local menu_page: { [string]: number } = {} -- current page of the seat menu, per avatar
+
+-- FIX: llDialog shows nothing at all when a button is over 24 bytes (a long or non-Latin
+-- name; upstream too): shorten those, and remember the whole name for the answer
+local whole: { [string]: string } = {}
+local function fit(buttons: { string }): { string }
+    for i, b in buttons do
+        local s, n, k = b, 24, 0
+        while #s > 24 or (whole[s] and whole[s] ~= b) do
+            while bit32.band(string.byte(b, n + 1) or 0, 0xC0) == 0x80 do
+                n -= 1
+            end
+            s = string.sub(b, 1, n) .. (if k > 0 then tostring(k) else "")
+            k += 1
+            n = 24 - #tostring(k)
+        end
+        if s ~= b then
+            whole[s] = b
+            buttons[i] = s
+        end
+    end
+    return buttons
+end
 
 local function menu(av: string)
     local sitter_index = table.find(SITTERS, av)
@@ -195,15 +200,15 @@ local function menu(av: string)
             -- a seat taken by someone else (named only when that matters)
             local avname = if select_type == 0 and not SYNCS[i] and av ~= SITTERS[i] then ll.Key2Name(K(SITTERS[i])) else ""
             if avname ~= "" then
-                table.insert(menu_buttons, "⊘" .. ll.GetSubString(ll.ReplaceSubString(avname, " Resident", " ", 0), 1, 12))
+                menu_buttons[#menu_buttons + 1] = "⊘" .. ll.GetSubString((string.gsub(avname, " Resident", " ")), 1, 12)
             else
-                table.insert(menu_buttons, BUTTONS[i])
+                menu_buttons[#menu_buttons + 1] = BUTTONS[i]
             end
         end
         local fixed = if lastPrimIsAgent() then { "[ADJUST]" } else {}
         menu_buttons, menu_page[av] = pageOf(menu_buttons, fixed, menu_page[av] or 0)
         ll.ListenControl(menu_handle, true)
-        ll.Dialog(K(av), "\n" .. product_and_version .. "\n" .. BUTTONS[sitter_index], orderButtons(menu_buttons), menu_channel)
+        ll.Dialog(K(av), "\n" .. product_and_version .. "\n" .. BUTTONS[sitter_index], orderButtons(fit(menu_buttons)), menu_channel)
     end
 end
 
@@ -220,6 +225,7 @@ end
 --------------------------------------------------------------------------
 LLEvents:on("listen", function(_channel: number, _name: string, uid: uuid, message: string)
     local id = tostring(uid)
+    message = whole[message] or message
     local av_index = (table.find(SITTERS, id) or 0) - 1
     local button_index = (table.find(BUTTONS, message) or 0) - 1
     if av_index ~= -1 then
@@ -232,7 +238,7 @@ LLEvents:on("listen", function(_channel: number, _name: string, uid: uuid, messa
             menu(id) -- blank filler button of a paged menu
         elseif message == "[ADJUST]" then
             ll.MessageLinked(LINK_SET, 90006, "", id)
-        elseif ll.GetSubString(message, 1, 1) == "⊘"
+        elseif string.sub(message, 1, #"⊘") == "⊘"
             or (not at(SYNCS, button_index, false) and seat_sitter ~= NULL and seat_sitter ~= id and select_type == 0)
         then
             menu(id)
@@ -289,31 +295,28 @@ end)
 --------------------------------------------------------------------------
 -- notecard
 --------------------------------------------------------------------------
--- constant lists for ll.ParseString2List (not built again for every line)
-local CARD_SEPS = { " | ", " |", "| ", "|" }
-local NONE: { string } = {}
-
 local function onLine(raw: string, _lineNo: number)
     local data = raw
-    local p = ll.SubStringIndex(data, "◆")
-    if p then
-        data = ll.GetSubString(data, p + 1, -1)
+    local p = string.find(data, "◆", 1, true)
+    if p and p + #"◆" <= #data then -- (a line ending in ◆ stays whole, as in AVsitter1)
+        data = string.sub(data, p + #"◆")
     end
-    data = ll.StringTrim(data, STRING_TRIM)
-    local sp = ll.SubStringIndex(data, " ")
+    data = trim(data)
+    local sp = string.find(data, " ", 1, true)
     local command, rest
     if sp then
-        command = ll.GetSubString(data, 1, sp - 1)
-        rest = ll.GetSubString(data, sp + 1, -1)
+        command = string.sub(data, 1, sp - 1)
+        rest = string.sub(data, sp + 1)
     else
-        command = ll.GetSubString(data, 1, -2)
+        command = string.sub(data, 1, -2)
         rest = data
     end
-    local parts = ll.ParseString2List(rest, CARD_SEPS, NONE)
-    local part0 = L(parts, 1)
+    -- the first two fields that are not empty
+    rest = (string.gsub(rest, " ?| ?", "|"))
+    local part0 = string.match(rest, "[^|]+") or ""
     if command == "SITTER" then
         reading_notecard_section = int(part0)
-        local button_text = L(parts, 2)
+        local button_text = string.match(rest, "^|*[^|]+|+([^|]+)") or ""
         if reading_notecard_section >= 0 and reading_notecard_section < #SITTERS then
             if button_text ~= "" and not table.find(BUTTONS, button_text) then
                 BUTTONS[reading_notecard_section + 1] = button_text
@@ -325,7 +328,7 @@ local function onLine(raw: string, _lineNo: number)
         local s = reading_notecard_section
         if s >= 0 and s < #SITTERS then
             if BUTTONS[s + 1] == "SITTER " .. s then
-                if (utf8.len(part0) or #part0) > 23 then
+                if #part0 > 23 then
                     part0 = ll.GetSubString(part0, 1, 23)
                 end
                 if not table.find(BUTTONS, part0) then
@@ -360,9 +363,9 @@ menu_channel = -(math.floor(ll.Frand(2147483646)) + 1)
 menu_handle = ll.Listen(menu_channel, "", NULL_KEY, "")
 ll.ListenControl(menu_handle, false)
 for i = 0, get_number_of_scripts() - 1 do
-    table.insert(SITTERS, NULL)
-    table.insert(SYNCS, false)
-    table.insert(BUTTONS, "SITTER " .. i)
+    SITTERS[#SITTERS + 1] = NULL
+    SYNCS[#SYNCS + 1] = false
+    BUTTONS[#BUTTONS + 1] = "SITTER " .. i
 end
 notecard_key = posCardSig()
 Owner_Say("Reading " .. notecard_name)

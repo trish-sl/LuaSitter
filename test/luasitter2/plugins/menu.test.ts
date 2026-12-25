@@ -2,7 +2,7 @@
 // Unicode, reloading, security, and listens.
 import { describe, it, expect } from 'vitest'
 import { addScript } from '@rezless/vitest'
-import { buildFurniture, LS2_SCRIPTS, INERT } from '../../helpers/furniture.js'
+import { buildFurniture, GROUP, LS2_SCRIPTS, INERT, OTHER_GROUP } from '../../helpers/furniture.js'
 import type { Furniture, Avatar } from '../../helpers/furniture.js'
 import { LAMP, menu, owner, reply } from './_helpers.js'
 
@@ -254,11 +254,32 @@ describe('LuaSitter2 [LS]menu security', () => {
     reply(f, owner, '[SECURITY]')
     reply(f, owner, 'GROUP ONLY')
     expect(f.lastDialog(owner).buttons).toContain('On') // no prop script: the menu again
-    menu(f).mock('llSameGroup', (_ctx, args) => Number(String(args[0]) === bob.key))
+    f.setGroup(GROUP)
+    f.wearTag(bob, GROUP)
+    f.wearTag(carol, OTHER_GROUP)
     f.settle(6_000)
     f.touch(carol)
     expect(f.lastDialog(carol).message).toContain('GROUP ONLY')
     f.settle(6_000)
+    f.touch(bob)
+    expect(f.lastDialog(bob).buttons).toContain('On')
+  })
+
+  it('GROUP ONLY on a worn object: the group is the active group of its wearer', async () => {
+    const f = await lamp()
+    const bob = f.avatar('Bob')
+    f.setGroup(OTHER_GROUP) // the group it was set to on the ground
+    f.touch(owner)
+    reply(f, owner, '[SECURITY]')
+    reply(f, owner, 'GROUP ONLY')
+    f.linkset.attachToAvatar(owner.key, 1)
+    f.settle(6_000)
+    f.wearTag(owner, GROUP)
+    f.wearTag(bob, OTHER_GROUP)
+    f.touch(bob)
+    expect(f.lastDialog(bob).message).toContain('GROUP ONLY')
+    f.settle(6_000)
+    f.wearTag(bob, GROUP)
     f.touch(bob)
     expect(f.lastDialog(bob).buttons).toContain('On')
   })

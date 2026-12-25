@@ -258,3 +258,60 @@ describe('[LS]sit: the empty-name pose chosen from the menu', () => {
     expect(linked(f, 90045).at(-1)!.str.split('|').slice(0, 2)).toEqual(['0', ''])
   })
 })
+
+describe('LuaSitter2 [LS]sit: poses that play a built-in one-shot animation', () => {
+  // Built-in gestures such as dance1 (3 s) and backflip (1.3 s) end by themselves in Second Life and leave
+  // the avatar's animation list (rezless 0.21 models their measured lengths). [LS]sit plays them once, as
+  // AVsitter does; stopping one that has ended (pose change, stand) is harmless.
+  const CARD = 'SITTER 0\nPOSE Sit|anim1\nPOSE Dance|dance1\nPOSE Flip|backflip\n{Sit}<0,0,0.5><0,0,0>\n{Dance}<0,0,0.5><0,0,0>\n{Flip}<0,0,0.5><0,0,0>'
+
+  it('dance1 plays about 3 s and is then gone; the next pose and a stand work as usual, without errors', async () => {
+    const f = await chair(CARD)
+    const alice = f.avatar('Alice')
+    f.sit(alice)
+    f.click(alice, 'Dance')
+    expect(f.playingBuiltIn(alice)).toContain('dance1')
+    expect(f.playing(alice)).toEqual([]) // anim1 stopped
+    f.settle(2_500) // the click let 1 s pass already
+    expect(f.playingBuiltIn(alice)).not.toContain('dance1')
+    f.click(alice, 'Sit')
+    expect(f.playing(alice)).toEqual(['anim1'])
+    f.click(alice, 'Flip')
+    expect(f.playingBuiltIn(alice)).not.toContain('backflip') // 1.3 s: over by the time the click returns
+    expect(f.script('[LS]sit').callsOf('llStartAnimation').map((c) => String(c.args[0]))).toContain('backflip')
+    f.stand(alice)
+    expect(f.playing(alice)).toEqual([])
+    expect(f.script('[LS]sit').chat.filter((c) => c.channel === 2147483647)).toEqual([])
+  })
+
+  it('choosing the same one-shot pose again plays it again in full', async () => {
+    const f = await chair(CARD)
+    const alice = f.avatar('Alice')
+    f.sit(alice)
+    f.click(alice, 'Dance')
+    f.settle(3_000)
+    expect(f.playingBuiltIn(alice)).not.toContain('dance1')
+    f.click(alice, 'Dance') // the pose it is in
+    expect(f.playingBuiltIn(alice)).toContain('dance1')
+  })
+})
+
+describe('[LS]sit: an animation sequence and the other seats', () => {
+  it('a sequence goes on when another sitter stands up (FIX)', async () => {
+    const f = await buildFurniture({
+      sources: LS2_SCRIPTS, scripts: ['[LS]sit', '[LS]sit 1'], prims: 2, animations: ['anim1', 'anim2', 'anim3'],
+      notecards: { LSpos: 'SITTER 0\nPOSE Seq|anim1|3|anim2|3\n{Seq}<0,0,0.5><0,0,0>\nSITTER 1\nPOSE Sit|anim3\n{Sit}<1,0,0.5><0,0,0>' },
+    })
+    f.start()
+    const [alice, bob] = [f.avatar('Alice'), f.avatar('Bob')]
+    f.sit(alice)
+    f.sit(bob)
+    f.stand(bob)
+    const played = new Set<string>()
+    for (let i = 0; i < 12; i++) {
+      f.settle(1_000)
+      f.playing(alice).forEach((a) => played.add(a))
+    }
+    expect([...played].sort()).toEqual(['anim1', 'anim2'])
+  })
+})

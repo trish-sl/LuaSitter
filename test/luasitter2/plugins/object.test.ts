@@ -154,6 +154,57 @@ describe('LuaSitter2 [LS]object attach props', () => {
   })
 })
 
+describe('LuaSitter2 [LS]object: a worn prop that animates its wearer', () => {
+  // A prop with its own animation script (a cup that plays a holding animation when worn). Second Life
+  // stops the animations a worn object started 0.2-0.3 s after it detaches (rezless models it): LuaSitter only
+  // has to detach the prop.
+  async function cup() {
+    const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'ls-hold-'))
+    const file = path.join(dir, 'hold.luau')
+    fs.writeFileSync(file, [
+      'LLEvents:on("attach", function(id) if id ~= NULL_KEY then ll.RequestPermissions(id, PERMISSION_TRIGGER_ANIMATION) end end)',
+      'LLEvents:on("run_time_permissions", function(p) if bit32.btest(p, PERMISSION_TRIGGER_ANIMATION) then ll.StartAnimation("hold_r_handgun") end end)',
+    ].join('\n'))
+    const f = await buildFurniture({
+      sources: { ...LS2_SCRIPTS, hold: file },
+      scripts: ['[LS]sit', '[LS]plugins'],
+      notecards: { LSpos: `${POSES}\nPROP1 Sit2|ball|G1|<0,0,1>|<0,0,0>|right hand` },
+      animations: ['anim1', 'anim2'],
+      objects: { ball: ['[LS]object', 'hold'] },
+    })
+    f.start()
+    const alice = f.avatar('Alice')
+    f.sit(alice)
+    f.click(alice, 'Sit2')
+    propScript(f).grantPermissions()
+    f.settle()
+    expect(f.rezzed()[0]!.attachment?.avatar).toBe(alice.key)
+    expect(f.playingBuiltIn(alice)).toContain('hold_r_handgun')
+    return { f, alice }
+  }
+
+  it('the prop\'s animation stops when LuaSitter detaches the prop on a pose change', async () => {
+    const { f, alice } = await cup()
+    const obj = propScript(f)
+    f.click(alice, 'Sit1')
+    const req = obj.permissionRequests.at(-1)!
+    if (!req.answered) obj.grantPermissions()
+    f.settle(2_000)
+    expect(f.rezzed()[0]?.attachment ?? null).toBeNull()
+    expect(f.playingBuiltIn(alice)).not.toContain('hold_r_handgun')
+    expect(f.playing(alice)).toEqual(['anim1'])
+  })
+
+  it('the prop\'s animation stops when the sitter stands up and the prop is detached (REM_WORN)', async () => {
+    const { f, alice } = await cup()
+    f.stand(alice)
+    f.settle(2_000)
+    expect(f.rezzed().filter((l) => l.attachment)).toEqual([])
+    expect(f.playingBuiltIn(alice)).not.toContain('hold_r_handgun')
+    expect(f.playing(alice)).toEqual([])
+  })
+})
+
 describe('LuaSitter2 [LS]object rezzed props', () => {
   async function furniture(propLine: string) {
     const f = await buildFurniture({
@@ -249,6 +300,71 @@ describe('LuaSitter2 [LS]object attaching', () => {
     expect(obj.permissionRequests.at(-1)).toMatchObject({ permissions: PERMISSION_ATTACH, answered: true })
     expect(propSaid(obj)).toContain('DETACHED|0')
     expect(prop.dead).toBe(true) // a temporary attachment is gone once detached
+  })
+})
+
+// Second Life ignores llDie in a worn object (rezless 0.25 models it): a worn prop has to detach. A temporary
+// attachment is deleted when it detaches.
+describe('LuaSitter2 [LS]object: a worn prop goes by detaching, never by llDie', () => {
+  const ways: [string, (w: Awaited<ReturnType<typeof wornProp>>) => void][] = [
+    ['REM_ALL', ({ f, obj }) => fromFurniture(f, obj, 'REM_ALL')],
+    ['REM_INDEX', ({ f, obj }) => fromFurniture(f, obj, 'REM_INDEX|0')],
+    ['REM_WORN', ({ f, alice, obj }) => fromFurniture(f, obj, `REM_WORN|${alice.key}`)],
+    ['another pose', ({ f, alice }) => f.click(alice, 'Sit1')],
+    ['the wearer standing up', ({ f, alice }) => f.stand(alice)],
+    ['the furniture deleted', ({ f }) => f.linkset.remove()],
+  ]
+  function fromFurniture(f: Furniture, obj: Script, message: string) {
+    obj.deliverChat({ channel: obj.listens.find((l) => l.active && l.channel !== -2907539)!.channel, name: 'Furniture', key: f.prims[0]!.key, message })
+  }
+  for (const [name, remove] of ways) {
+    it(`${name}: detached, says DETACHED and not DEREZ, and is gone`, async () => {
+      const w = await wornProp()
+      remove(w)
+      w.f.settle(12_000) // the watchdog looks every 10 s
+      expect(w.obj.callsOf('llDie')).toEqual([])
+      expect(w.obj.callsOf('llDetachFromAvatar')).toHaveLength(1)
+      expect(propSaid(w.obj).filter((t) => /^(DETACHED|DEREZ)/.test(t))).toEqual(['DETACHED|0'])
+      expect(w.prop.dead).toBe(true)
+      expect(w.f.world.linksets.filter((l) => l.attachment)).toEqual([])
+    })
+  }
+
+  it('touched twice before answering: the first Yes wears it, and the other dialog no longer counts', async () => {
+    const f = await furniture('PROP2 Sit2|ball|G1|<0,0,1>|<0,0,0>|chest')
+    const alice = f.avatar('Alice')
+    f.sit(alice)
+    f.click(alice, 'Sit2')
+    const prop = f.rezzed()[0]!
+    const obj = propScript(f)
+    for (let i = 0; i < 2; i++) {
+      prop.touch(1, { avatar: { key: alice.key, name: alice.name } })
+      f.settle()
+    }
+    const [first, second] = obj.permissionRequests
+    obj.grantPermissions(PERMISSION_ATTACH, second)
+    f.settle()
+    expect(prop.attachment?.avatar).toBe(alice.key)
+    // the temporary attachment changed the prop's owner, so the old dialog is not honoured any more: rezless
+    // marks it answered (answering it in a test throws, see "permissions" in its README)
+    expect(first!.answered).toBe(true)
+    expect(propEvents(f)).toEqual(['REZ', 'ATTACHED'])
+  })
+
+  it('a double click by an avatar in the experience wears the prop once', async () => {
+    const alice = { key: OWNER, name: 'Owner Resident' }
+    const f = await furniture('PROP2 Sit2|ball|G1|<0,0,1>|<0,0,0>|chest', new Experience({ name: 'LuaSitter XP', owner: OWNER, agents: [OWNER] }))
+    f.sit(alice)
+    f.click(alice, 'Sit2')
+    const prop = f.rezzed()[0]!
+    const obj = propScript(f)
+    prop.touch(1, { avatar: { key: alice.key, name: alice.name } })
+    f.advance(45)
+    prop.touch(1, { avatar: { key: alice.key, name: alice.name } })
+    f.settle(3_000)
+    expect(prop.attachment?.avatar).toBe(alice.key)
+    expect(obj.callsOf('llDetachFromAvatar')).toEqual([])
+    expect(propEvents(f)).toEqual(['REZ', 'ATTACHED'])
   })
 })
 

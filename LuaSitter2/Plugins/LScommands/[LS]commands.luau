@@ -56,6 +56,10 @@ local function K(s: string?): uuid
     return touuid(s or "") or NULL_KEY
 end
 
+local function trim(s: string): string
+    return string.match(s, "^%s*(.*%S)") or ""
+end
+
 local function int(v: any): number
     return tonumber(string.match(tostring(v or ""), "^%s*([-+]?%d+)")) or 0
 end
@@ -89,12 +93,12 @@ local function parseLine(data: string)
     if diamond then
         data = string.sub(data, diamond + #"◆")
     end
-    data = ll.StringTrim(data, STRING_TRIM)
+    data = trim(data)
     local command, rest = string.match(data, "^(%S+)%s*(.*)$")
     if command == "ROLES" then
-        ROLES = table.concat(ll.ParseString2List(rest, { "|", " " }, {}))
+        ROLES = (string.gsub(rest, "[| ]", ""))
     elseif command == "COMMANDS" or command == "AMENU" or command == "SWAP" or command == "ONSIT" then
-        local first = ll.StringTrim(string.match(rest or "", "^([^|]*)") or "", STRING_TRIM)
+        local first = trim(string.match(rest or "", "^([^|]*)") or "")
         if command == "COMMANDS" then
             channel = if first == "" then DEFAULT_CHANNEL else int(first)
             channel_line = true
@@ -172,7 +176,7 @@ local function keysOff(say: string?)
     keysWho = ""
     if keysOn then
         keysOn = false
-        if bit32.band(ll.GetPermissions(), PERMISSION_TAKE_CONTROLS) ~= 0 then
+        if bit32.btest(ll.GetPermissions(), PERMISSION_TAKE_CONTROLS) then
             ll.ReleaseControls()
         end
         if say and who ~= "" then
@@ -205,7 +209,7 @@ end
 
 LLEvents:on("run_time_permissions", function(perm: number)
     if keysWho ~= "" and tostring(ll.GetPermissionsKey()) == keysWho
-        and bit32.band(perm, PERMISSION_TAKE_CONTROLS) ~= 0 then
+        and bit32.btest(perm, PERMISSION_TAKE_CONTROLS) then
         ll.TakeControls(KEYS, true, false)
         keysOn = true
         keysIdle()
@@ -227,8 +231,8 @@ LLEvents:on("control", function(avatar: uuid, level: number, edge: number)
     end
     local pressed = {}
     for i = 1, #KEY_NAMES, 2 do
-        if bit32.band(bits, KEY_NAMES[i]) ~= 0 then
-            table.insert(pressed, KEY_NAMES[i + 1])
+        if bit32.btest(bits, KEY_NAMES[i]) then
+            pressed[#pressed + 1] = KEY_NAMES[i + 1]
         end
     end
     if #pressed > 0 then
@@ -255,7 +259,7 @@ local function runCommand(k: string, cmd: string)
         ll.MessageLinked(LINK_SET, 90005, "", k)
         return
     elseif cmd == "help" then
-        tell(k, "Commands on channel " .. tostring(channel) .. ": " .. HELP .. ". For example /" .. tostring(channel) .. " menu, or a gesture that says it.")
+        tell(k, "Commands on channel " .. channel .. ": " .. HELP .. ". For example /" .. channel .. " menu, or a gesture that says it.")
         return
     end
     -- RLV furniture: only a dominant seat may act without going through the menu
@@ -265,7 +269,7 @@ local function runCommand(k: string, cmd: string)
     end
     local seat = tostring(n)
     if cmd == "adjust" or cmd == "keys" then
-        if bit32.band(AMENU, 3) == 0 then
+        if not bit32.btest(AMENU, 3) then
             no()
         elseif cmd == "adjust" then
             ll.MessageLinked(LINK_SET, 90101, seat .. "|[ADJUST]|" .. k, k)
@@ -300,7 +304,7 @@ LLEvents:on("listen", function(_chan: number, _name: string, id: uuid, msg: stri
     if sitterOf(k) == nil then
         return
     end
-    local cmd = string.lower(ll.StringTrim(msg, STRING_TRIM))
+    local cmd = string.lower(trim(msg))
     if hasScript(security_script) and cmd ~= "help" then
         -- [LS]root-security checks menu access: "menu" as a touch, others answered by 90016
         ll.MessageLinked(LINK_SET, 90013, cmd, k)
@@ -332,7 +336,7 @@ LLEvents:on("link_message", function(_sender: number, num: number, msg: string, 
         runCommand(id, msg)
     elseif num == 90100 then
         -- "Keys" in [LS]sit's adjust menu: msg = "<sitter#>|Keys|<sitter>|...", id = who clicked
-        local data = ll.ParseStringKeepNulls(msg, { "|" }, {})
+        local data = string.split(msg, "|")
         if data[2] == "Keys" and data[3] == id and sitterOf(id) then
             if keysOn and keysWho == id then
                 keysOff("Keys off.")
@@ -348,14 +352,14 @@ LLEvents:on("link_message", function(_sender: number, num: number, msg: string, 
     elseif num == 90020 and id == SCRIPT then
         -- DUMP ([LS]adjuster): our notecard line, then pass on
         if msg == "0" and channel_line then
-            ll.MessageLinked(LINK_THIS, 90022, "COMMANDS " .. tostring(channel), msg)
+            ll.MessageLinked(LINK_THIS, 90022, "COMMANDS " .. channel, msg)
         end
         ll.MessageLinked(LINK_THIS, 90021, msg, SCRIPT)
     end
 end)
 
 LLEvents:on("changed", function(change: number)
-    if bit32.band(change, CHANGED_INVENTORY) ~= 0 then
+    if bit32.btest(change, CHANGED_INVENTORY) then
         if posCard() ~= notecard or tostring(ll.GetInventoryKey(notecard)) ~= notecard_key then
             ll.ResetScript()
         end
@@ -369,35 +373,23 @@ if ll.GetInventoryType(notecard) == INVENTORY_NOTECARD then
     local line = 1
     local query: uuid? = nil
     local handler: any = nil
-    local function pump()
-        while true do
-            local data = ll.GetNotecardLineSync(notecard, line)
-            if data == NAK then
-                query = ll.GetNotecardLine(notecard, line)
-                return
-            elseif data == EOF then
-                if handler then
-                    LLEvents:off("dataserver", handler)
-                end
+    local function read(data: string)
+        while data ~= NAK do
+            if data == EOF then
+                LLEvents:off("dataserver", handler)
                 syncListens()
                 return
             end
             parseLine(data)
             line += 1
+            data = ll.GetNotecardLineSync(notecard, line)
         end
+        query = ll.GetNotecardLine(notecard, line)
     end
     handler = LLEvents:on("dataserver", function(qid: uuid, data: string)
-        if qid ~= query then
-            return
+        if qid == query then
+            read(data)
         end
-        if data == EOF then
-            LLEvents:off("dataserver", handler)
-            syncListens()
-            return
-        end
-        parseLine(data)
-        line += 1
-        pump()
     end)
-    pump()
+    read(ll.GetNotecardLineSync(notecard, line))
 end

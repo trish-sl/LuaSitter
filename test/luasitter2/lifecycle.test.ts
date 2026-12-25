@@ -12,7 +12,7 @@
 import { describe, it, expect } from 'vitest'
 import { loadLinkset } from '@rezless/vitest'
 import type { Linkset, Script, World } from '@rezless/vitest'
-import { buildFurniture, takeAndRezObject, LS2_SCRIPTS, OWNER, REGION } from '../helpers/furniture.js'
+import { buildFurniture, takeAndRezObject, GROUP, LS2_SCRIPTS, OTHER_GROUP, OWNER, REGION } from '../helpers/furniture.js'
 import type { Avatar } from '../helpers/furniture.js'
 import { owner } from './_helpers.js'
 
@@ -164,6 +164,8 @@ describe('taken into inventory and rezzed again', () => {
     f.click(alice, 'Sit2')
     expect(f.playing(alice)).toEqual(['anim2'])
     const o = takeAndRez(f.world, f.linkset)
+    // the take stood Alice up and her pose stopped with the object (rezless 0.21, as in Second Life)
+    expect(f.playing(alice)).toEqual([])
     expect(o.playing(alice)).toEqual([])
     o.sit(alice)
     expect(o.playing(alice)).toEqual(['anim1'])
@@ -172,6 +174,46 @@ describe('taken into inventory and rezzed again', () => {
     expect(o.playing(alice)).toEqual(['anim2'])
     o.stand(alice)
     expect(o.playing(alice)).toEqual([])
+  })
+})
+
+describe('the furniture taken or deleted while someone sits', () => {
+  // Second Life stops the animations an object's scripts started 0.2-0.3 s after the object is taken,
+  // deleted, or detached (rezless 0.21 models it): no script of the furniture is left to stop them.
+  const CARD = 'SITTER 0\nPOSE Sit1|anim1\nANIM Sit1|smile|-\n{Sit1}<0,0,0.5><0,0,0>'
+  async function seated() {
+    const f = await buildFurniture({
+      sources: LS2_SCRIPTS,
+      scripts: ['[LS]sit', '[LS]faces'],
+      notecards: { LSpos: CARD },
+      animations: ['anim1', 'smile', 'LShipfix'],
+    })
+    f.start()
+    const alice = f.avatar('Alice')
+    f.sit(alice)
+    f.settle(2_000)
+    expect(f.playing(alice).sort()).toEqual(['LShipfix', 'anim1', 'smile'])
+    return { f, alice }
+  }
+
+  it('taken: the sitter stands, and the pose, the expression and the hip fix stop a quarter second later', async () => {
+    const { f, alice } = await seated()
+    const take = f.world.attemptAvatarTake(f.world.avatarByKey(OWNER)!, f.prims[0]!)
+    expect(take.status).toBe('taken')
+    expect(f.linkset.sitters()).toEqual([])
+    expect(f.playing(alice).sort()).toEqual(['LShipfix', 'anim1', 'smile']) // not yet
+    f.advance(300)
+    expect(f.playing(alice)).toEqual([])
+  })
+
+  it('deleted: the sitter stands, and every animation the furniture started stops a quarter second later', async () => {
+    const { f, alice } = await seated()
+    f.linkset.remove(true)
+    expect(f.world.avatarByKey(alice.key)!.sittingOn).toBeFalsy()
+    f.advance(300)
+    expect(f.playing(alice)).toEqual([])
+    // the avatar can sit on other furniture afterwards: nothing is left playing for it to fight
+    expect(f.playingBuiltIn(alice)).not.toContain('sit')
   })
 })
 
@@ -407,8 +449,6 @@ describe('given or sold to another owner', () => {
 })
 
 describe('deeded to a group', () => {
-  const GROUP = '99999999-0000-0000-0000-0000000000aa'
-
   it('a chair deeded to a group still seats, poses and rezzes and removes its props', async () => {
     const f = await chair(['[LS]plugins'], { notecards: { LSpos: PROPCARD }, objects: BALL })
     changeOwnerInPlace(f.linkset, GROUP)
@@ -425,6 +465,31 @@ describe('deeded to a group', () => {
     f.settle(2_000)
     expect(balls(f.world)).toHaveLength(0)
   })
+
+  for (const access of ['GROUP', 'OWNER']) {
+    it(`Sit access ${access}, set before deeding: ${access === 'GROUP' ? 'the group may sit' : 'nobody may sit, not even the old owner'}`, async () => {
+      const f = await chair(['[LS]root-security'])
+      f.setGroup(GROUP)
+      f.sit(owner)
+      f.touch(owner)
+      for (const b of ['[ADJUST]', '[SECURITY]', 'Sit', access]) f.click(owner, b)
+      f.stand(owner)
+      changeOwnerInPlace(f.linkset, GROUP)
+      const alice = f.avatar('Alice')
+      const bob = f.avatar('Bob')
+      f.wearTag(owner, GROUP)
+      f.wearTag(alice, GROUP)
+      f.wearTag(bob, OTHER_GROUP)
+      const stays = (av: Avatar) => {
+        f.sit(av)
+        f.settle(3_000)
+        const on = f.seated.some((a) => a.key === av.key)
+        if (on) f.stand(av)
+        return on
+      }
+      expect([owner, alice, bob].map(stays)).toEqual([access === 'GROUP', access === 'GROUP', false])
+    })
+  }
 })
 
 describe('linking, unlinking and leaving while seated', () => {

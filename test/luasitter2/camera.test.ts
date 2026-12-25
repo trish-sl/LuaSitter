@@ -2,7 +2,7 @@
 import { describe, it, expect } from 'vitest'
 import { buildFurniture, LS2_SCRIPTS } from '../helpers/furniture.js'
 import type { Furniture } from '../helpers/furniture.js'
-import { POSES } from './_helpers.js'
+import { POSES, setCard, twoSets, SET1, SET2 } from './_helpers.js'
 
 const CAMERA_ACTIVE = 12
 
@@ -260,5 +260,41 @@ describe('LuaSitter2 [LS]camera: notecards', () => {
     g.start()
     g.settle(1_000)
     expect(g.printed('[LS]camera')).toEqual([])
+  })
+})
+
+describe('LuaSitter2 [LS]camera with two sets in one linkset', () => {
+  it('"[LS]camera" in each set\'s prim sets the camera of that set\'s sitter 0, from its own notecard', async () => {
+    const card = (set: number, a: string) => setCard(set, a).replace('SITTER 1', `CAMERA Sit|<${set},0,1>|<0,0,0.5>\nSITTER 1`)
+    const f = await twoSets({ set: ['[LS]camera'], cards: [card(1, 'a'), card(2, 'b')] })
+    const [alice, bob, carol] = ['Alice', 'Bob', 'Carol'].map((n) => f.avatar(n))
+    f.sit(alice!, SET1)
+    f.sit(bob!, SET1 + 1)
+    f.sit(carol!, SET2)
+    f.settle(2_000)
+    const cam = (link: number) => f.script('[LS]camera', link)
+    expect(cam(SET1).permissionRequests.map((r) => r.agent.toLowerCase())).toEqual([alice!.key])
+    expect(cam(SET2).permissionRequests.map((r) => r.agent.toLowerCase())).toEqual([carol!.key])
+    const x = (link: number) => (cam(link).cameraParams.get(CAMERA_POSITION) as { x: number }).x
+    // the camera position is the furniture's position plus the pose's camera offset (x = 1 or 2)
+    expect(x(SET2) - x(SET1)).toBeCloseTo(1, 3)
+  })
+})
+
+describe('LuaSitter2 [LS]camera: a swap with an empty seat', () => {
+  it('only the new seat\'s copy answers a camera button afterwards (FIX)', async () => {
+    const f = await furniture(['[LS]camera', '[LS]camera 1'])
+    const alice = f.avatar('Alice')
+    f.sit(alice)
+    f.broadcast(90030, '0', '1')
+    f.settle(3_000)
+    const calls = (n: string) => f.script(n).callsOf('llSetCameraParams').length
+    const before = [calls('[LS]camera'), calls('[LS]camera 1')]
+    const dialogs = f.dialogsFor(alice).length
+    f.broadcast(90230, '<0,-3,1>|<0,0,0.5>', alice.key)
+    f.settle(2_000)
+    expect(calls('[LS]camera') - before[0]!).toBe(0)
+    expect(calls('[LS]camera 1') - before[1]!).toBe(1)
+    expect(f.dialogsFor(alice).length - dialogs).toBeLessThanOrEqual(1)
   })
 })

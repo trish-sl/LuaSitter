@@ -34,6 +34,15 @@
   update or migration): the listed receivers answer RECEIVER_REMOVED|<key>,
   clear the label and delete themselves.
 
+  LuaSitter: replacing props. Upstream's sender loads the receiver with start
+  parameter -1, which deletes every object of the prim, also those the sender
+  does not have. That still works here for the LSL sender. LS-update-sender
+  loads it with 0 (nothing deleted) and asks OBJECT_SEARCH with an
+  UPDATE_PROBE field; the receiver answers UPDATE_HERE|<prim key>|<id> and
+  then deletes only the objects named in
+  UPDATE_REMOVE|<prim key>|<id>|<object>..., answering
+  UPDATE_REMOVED|<prim key>|<id>.
+
   LuaSitter: migration (the sender's Migrate mode). The receiver answers
   MIGRATE_SEARCH with the scripts of its prim. On MIGRATE_GO it deletes the
   AVsitter scripts the sender listed and starts the LuaSitter scripts the
@@ -169,10 +178,10 @@ local function migrateSearch()
     for i = 1, ll.GetInventoryNumber(INVENTORY_SCRIPT) do
         local name = ll.GetInventoryName(INVENTORY_SCRIPT, i)
         if name ~= me then
-            table.insert(scripts, name)
+            scripts[#scripts + 1] = name
         end
     end
-    local label = ll.GetObjectName() .. " (link " .. tostring(ll.GetLinkNumber()) .. ")"
+    local label = ll.GetObjectName() .. " (link " .. ll.GetLinkNumber() .. ")"
     sayList("MIGRATE_HERE|" .. tostring(ll.GetKey()) .. "|" .. label, scripts)
 end
 
@@ -182,7 +191,7 @@ local function migrateGo()
     for _, list in { pending_start, pending_expect } do
         for _, s in list do
             if ll.GetInventoryType(s) ~= INVENTORY_SCRIPT then
-                table.insert(missing, s)
+                missing[#missing + 1] = s
             end
         end
     end
@@ -204,7 +213,7 @@ local function migrateGo()
                 started += 1
             end
         end
-        ll.RegionSay(pin, "MIGRATE_DONE|" .. me .. "|ok|" .. tostring(removed) .. "|" .. tostring(started))
+        ll.RegionSay(pin, "MIGRATE_DONE|" .. me .. "|ok|" .. removed .. "|" .. started)
     end
     pending_remove = {}
     pending_start = {}
@@ -222,7 +231,7 @@ local function objectHere(data: {string})
         local t = ll.GetInventoryType(item)
         if t ~= INVENTORY_NONE then
             local pair = item .. "|" .. tostring(ll.GetInventoryKey(item))
-            table.insert(reply, pair)
+            reply[#reply + 1] = pair
             table.insert(if t == INVENTORY_OBJECT then objects else others, pair)
         end
     end
@@ -267,12 +276,31 @@ local function objectHere(data: {string})
     ll.RegionSay(pin, msg)
 end
 
+-- this receiver in the UPDATE_* messages (a prim can hold two, under different names:
+-- only the one the sender talks to deletes)
+local my_id = tostring(ll.GenerateKey())
+
+-- UPDATE_REMOVE|<prim key>|<my_id>|<object>|<object>...: delete these objects
+local function updateRemove(data: {string})
+    if data[3] ~= my_id then
+        return
+    end
+    for i = 4, #data do
+        local item = data[i]
+        if ll.GetInventoryType(item) == INVENTORY_OBJECT then
+            ll.RegionSayTo(ll.GetOwner(), 0, "Removing :" .. item)
+            ll.RemoveInventory(item)
+        end
+    end
+    ll.RegionSay(pin, "UPDATE_REMOVED|" .. data[2] .. "|" .. my_id)
+end
+
 LLEvents:on("listen", function(_chan: number, _name: string, id: uuid, msg: string)
     -- the command (the first field) is tested before parsing: receivers also hear each
     -- other's long answers (OBJECT_HERE, MIGRATE_HERE...)
     local cmd = string.match(msg, "^[^|]*")
     if not (cmd == "OBJECT_SEARCH" or cmd == "MIGRATE_SEARCH" or cmd == "RECEIVER_REMOVE" or cmd == "MIGRATE_REMOVE"
-        or cmd == "MIGRATE_START" or cmd == "MIGRATE_EXPECT" or cmd == "MIGRATE_GO")
+        or cmd == "MIGRATE_START" or cmd == "MIGRATE_EXPECT" or cmd == "MIGRATE_GO" or cmd == "UPDATE_REMOVE")
         or ll.GetOwnerKey(id) ~= ll.GetOwner() then
         return
     end
@@ -280,7 +308,7 @@ LLEvents:on("listen", function(_chan: number, _name: string, id: uuid, msg: stri
         migrateSearch()
         return
     end
-    local data = ll.ParseStringKeepNulls(msg, { "|" }, {})
+    local data = string.split(msg, "|")
     if cmd == "RECEIVER_REMOVE" then
         -- RECEIVER_REMOVE|<prim key>|<prim key>... (the sender's REMOVE after a run)
         local me = tostring(ll.GetKey())
@@ -289,10 +317,16 @@ LLEvents:on("listen", function(_chan: number, _name: string, id: uuid, msg: stri
             removeSelf()
         end
     elseif cmd == "OBJECT_SEARCH" then
-        objectHere(data)
-    -- MIGRATE_REMOVE, MIGRATE_START, MIGRATE_EXPECT, MIGRATE_GO
+        if data[3] == "UPDATE_PROBE" then
+            ll.RegionSay(pin, "UPDATE_HERE|" .. tostring(ll.GetKey()) .. "|" .. my_id)
+        else
+            objectHere(data)
+        end
+    -- MIGRATE_REMOVE, MIGRATE_START, MIGRATE_EXPECT, MIGRATE_GO, UPDATE_REMOVE
     elseif data[2] ~= tostring(ll.GetKey()) then
         return -- for another prim
+    elseif cmd == "UPDATE_REMOVE" then
+        updateRemove(data)
     elseif cmd == "MIGRATE_GO" then
         migrateGo()
     else
@@ -301,20 +335,20 @@ LLEvents:on("listen", function(_chan: number, _name: string, id: uuid, msg: stri
             else pending_expect
         for i = 3, #data do
             if data[i] ~= "" then
-                table.insert(list, data[i])
+                list[#list + 1] = data[i]
             end
         end
     end
 end)
 
 LLEvents:on("changed", function(change: number)
-    if bit32.band(change, CHANGED_OWNER) ~= 0 and not isAdmin() then
+    if bit32.btest(change, CHANGED_OWNER) and not isAdmin() then
         removeSelf()
     end
 end)
 
--- start: loaded by the sender with start parameter -1 => drop all objects
--- (the sender resends the ones still needed)
+-- start: loaded by the LSL sender with start parameter -1 => drop all objects
+-- (that sender resends its own; LS-update-sender loads with 0)
 if ll.GetStartParameter() == -1 then
     while ll.GetInventoryNumber(INVENTORY_OBJECT) > 0 do
         local item = ll.GetInventoryName(INVENTORY_OBJECT, ll.GetInventoryNumber(INVENTORY_OBJECT))

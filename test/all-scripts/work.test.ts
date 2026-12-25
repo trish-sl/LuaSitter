@@ -3,6 +3,8 @@
 // the scripts ran, counted by rezless's coverage instrumentation: deterministic, so a
 // change that makes the scripts do more work is noticed. After an intended change:
 //   node test/run-tests.mjs work --update-baseline
+// The functions and lines that run the most statements, per script:
+//   node test/run-tests.mjs work --profile
 import { describe, it, expect } from 'vitest'
 import { readFileSync, writeFileSync, existsSync } from 'node:fs'
 import path from 'node:path'
@@ -11,6 +13,7 @@ import type { Furniture } from '../helpers/furniture.js'
 
 const BASELINE = path.join(REPO, 'test', 'perf-baseline.json')
 const UPDATE = process.env['LS_UPDATE_BASELINE'] === '1'
+const PROFILE = process.env['LS_PROFILE'] === '1'
 /** Allowed growth before the test fails: 2 % or 50 statements, whichever is larger. */
 const tolerance = (n: number) => Math.max(50, Math.round(n * 0.02))
 
@@ -23,8 +26,34 @@ function work(f: Furniture, prefix: string): Record<string, number> {
     const report = s.coverage
     if (!report) continue
     out[`${prefix} ${name}`] = report.statements.reduce((n, st) => n + st.hits, 0)
+    if (PROFILE) console.log(profile(`${prefix} ${name}`, report.source, report.statements))
   }
   return out
+}
+
+/** The busiest functions (a statement counts for the last named function or handler opened above it) and lines. */
+function profile(title: string, source: string, statements: readonly { line: number; hits: number }[]): string {
+  const lines = source.split('\n')
+  const owner: string[] = []
+  let current = '(top level)'
+  for (const [i, l] of lines.entries()) {
+    const m = /^(?:local )?function ([\w.:]+)|^(\w+) = function|^(LLEvents:on\("\w+")/.exec(l)
+    if (m) current = `${m[1] ?? m[2] ?? m[3]} :${i + 1}`
+    owner[i + 1] = current
+    if (l.startsWith('end')) current = '(top level)'
+  }
+  const byFunction = new Map<string, number>()
+  const byLine = new Map<number, number>()
+  let total = 0
+  for (const st of statements) {
+    total += st.hits
+    byFunction.set(owner[st.line]!, (byFunction.get(owner[st.line]!) ?? 0) + st.hits)
+    byLine.set(st.line, (byLine.get(st.line) ?? 0) + st.hits)
+  }
+  const top = <K>(m: Map<K, number>, n: number) => [...m].sort((a, b) => b[1] - a[1]).slice(0, n)
+  return [`== ${title}: ${total} statements`,
+    ...top(byFunction, 12).map(([k, h]) => `  ${String(h).padStart(6)} ${(100 * h / total).toFixed(1).padStart(5)}%  ${k}`),
+    ...top(byLine, 12).map(([k, h]) => `  ${String(h).padStart(6)}  line ${k}: ${lines[k - 1]!.trim().slice(0, 90)}`)].join('\n')
 }
 
 const LS2_CARD = `SITTER 0|Left

@@ -1,24 +1,12 @@
-// LuaSitter1 LSplus notecard settings (PROP, SOUND, ITEM, ANIM, CAMERA lines), LSprop, link messages
-// from other prims, and expression sequences on a swap.
+// LuaSitter1 LSplus notecard settings (PROP, SOUND, ITEM, ANIM, CAMERA lines), LSprop, and link messages
+// from other prims. Expression sequences on a swap: expression-swap.test.ts.
 import { describe, it, expect } from 'vitest'
 import { makeInventoryItem, InventoryType, NULL_KEY } from '@rezless/vitest'
-import { buildFurniture, LS1_SCRIPTS, LS1, OWNER, REPO } from '../../helpers/furniture.js'
+import { buildFurniture, EXPRESSIONS, LS1_SCRIPTS, OWNER } from '../../helpers/furniture.js'
 import type { Furniture, FurnitureOptions } from '../../helpers/furniture.js'
 import { addSound, CARD, faces, furniture, ims, printed, SILENCE, sound, sources } from './_helpers.js'
 
 const NAK = '\n\x15\n'
-
-const AV1 = REPO + 'Archive (Original AVSitter Source)/AVsitter1/'
-
-type Kind = 'av' | 'ls'
-
-const SOURCES: Record<Kind, Record<string, string>> = {
-  av: {
-    AVsit: AV1 + 'AVsit.lsl', AVselect: AV1 + 'AVselect.lsl', AVplus: AV1 + 'AVplus.lsl',
-    AVadjuster: AV1 + 'AVadjuster.lsl', Helper: AV1 + 'Helper.lsl', 'Sittarget-Add': AV1 + 'Sittarget-Add.lsl',
-  },
-  ls: { ...LS1_SCRIPTS, 'LShelper-script': LS1 + 'LShelper-script.luau', 'LSsittarget-add': LS1 + 'LSsittarget-add.luau' },
-}
 
 describe('LuaSitter1 LSplus notecard settings', () => {
   it('a SOUND line plays (or loops) its sound with the pose, and stops on another pose', async () => {
@@ -71,6 +59,26 @@ describe('LuaSitter1 LSplus notecard settings', () => {
     // number 8 is AVsitter1's express_smile; the wink is held, so not sent again
     expect(faces(f, alice)).toEqual(['express_smile', 'express_wink_emote'])
     expect(f.script('LSsit').callsOf('llStartAnimation').map((c) => String(c.args[0]))).toContain('express_wink_emote')
+    // the wink is a built-in one-shot: held ("-") means not sent again, so it ends after its 1.6 s, as in
+    // Second Life (one-shot built-ins leave llGetAnimationList after their length)
+    expect(f.playingBuiltIn(alice)).not.toContain('express_wink_emote')
+  })
+
+  it('ANIM numbers 0 to 18 play the same expressions as in AVsitter1, each a real built-in', async () => {
+    const card = CARD + '\nANIM Sit2|' + EXPRESSIONS.map((_, i) => `${i}:3`).join(':')
+    const f = await furniture({ notecards: { LSpos: card } })
+    const alice = f.avatar('Alice')
+    f.sit(alice)
+    f.touch(alice)
+    f.click(alice, 'Sit2')
+    const seen: string[] = []
+    // 3 s each; the sequence started during the click, so stop well before it loops
+    for (let i = 0; i < EXPRESSIONS.length * 30 - 25; i++) {
+      const now = f.playingBuiltIn(alice).filter((n) => n.startsWith('express_'))
+      if (now[0] && now[0] !== seen.at(-1)) seen.push(now[0])
+      f.advance(100)
+    }
+    expect(seen).toEqual(EXPRESSIONS)
   })
 
   it('an ANIM sequence loops, and 1125 switches the expressions off and on', async () => {
@@ -396,78 +404,5 @@ describe('LuaSitter1 LSplus: link messages from other prims', () => {
     expect(sound(f)).toMatchObject({ sound: f.itemKey('chime'), loop: true })
     fromLink(f, f.script('LSplus').host.linkNumber + 1, 90075, '0', alice.key)
     expect(String(sound(f)!.sound)).toBe(SILENCE)
-  })
-})
-
-describe('LuaSitter1: LSplus expression sequences on a swap', () => {
-  const CARD2 = ['SITTER 0', 'POSE Solo|anim1', '{Solo}<0,0,0.5><0,0,0>', 'SITTER 1', 'POSE Duo|anim2', '{Duo}<1,0,0.5><0,0,0>'].join('\n')
-  async function seated(extra: string[]) {
-    const f = await buildFurniture({
-      sources: SOURCES.ls,
-      scripts: ['LSsit', 'LSsit 1', 'LSplus'],
-      prims: 2,
-      notecards: { LSpos: [CARD2, ...extra].join('\n') },
-      animations: ['anim1', 'anim2', 'smile', 'frown'],
-    })
-    f.start()
-    f.settle(5_000)
-    const alice = f.avatar('Alice')
-    const bob = f.avatar('Bob')
-    f.sit(alice)
-    f.sit(bob)
-    f.settle(3_000)
-    return { f, alice, bob }
-  }
-
-  // The 1 s tick can fall between the new seat taking the avatar (run_time_permissions,
-  // which stops the old seat's expressions) and LSplus hearing that seat's 90045: it then
-  // sent the old seat's expression again, now to the new seat. Swaps at every frame of
-  // the tick's second: never the old expression on the avatar who moved.
-  it('a looping expression of the old seat never plays on the avatar who moved, whatever the frame of the swap', async () => {
-    for (let frame = 0; frame < 46; frame += 1) {
-      const { f, alice, bob } = await seated(['ANIM Solo|smile:1:frown:1'])
-      f.settle(Math.round(frame * 1000 / 45))
-      f.broadcast(90030, '0', '1')
-      f.settle(4_000)
-      expect(f.playing(alice).sort(), `swap at frame ${frame}`).toEqual(['anim2'])
-      expect(f.playing(bob).filter((a) => a === 'anim1')).toEqual(['anim1'])
-      // the new seat's avatar gets the sequence of its new pose
-      const sent = f.linked().filter((m) => m.num === 90001)
-      expect(sent.at(-1)!.id).toBe(bob.key)
-    }
-  })
-
-  it('each avatar gets the expressions of its new seat after a swap, the sequence going on', async () => {
-    const { f, alice, bob } = await seated(['ANIM Solo|smile:1:frown:1', 'ANIM Duo|frown:-'])
-    f.broadcast(90030, '0', '1')
-    f.settle(4_000)
-    const after = f.linked().length
-    f.settle(3_000)
-    const sent = f.linked().slice(after).filter((m) => m.num === 90001)
-    expect(sent.map((m) => m.id).every((k) => k === bob.key)).toBe(true)
-    expect(sent.map((m) => m.str)).toContain('smile')
-    expect(sent.map((m) => m.str)).toContain('frown')
-    expect(f.playing(alice).sort()).toEqual(['anim2', 'frown'])
-  })
-
-  it('a swap with an empty seat: the moving avatar loses the old sequence and gets the new one', async () => {
-    const f = await buildFurniture({
-      sources: SOURCES.ls,
-      scripts: ['LSsit', 'LSsit 1', 'LSplus'],
-      prims: 2,
-      notecards: { LSpos: [CARD2, 'ANIM Solo|smile:1:frown:1', 'ANIM Duo|frown:-'].join('\n') },
-      animations: ['anim1', 'anim2', 'smile', 'frown'],
-    })
-    f.start()
-    f.settle(5_000)
-    const alice = f.avatar('Alice')
-    f.sit(alice)
-    f.settle(3_000)
-    f.broadcast(90030, '0', '1')
-    f.settle(4_000)
-    expect(f.playing(alice).sort()).toEqual(['anim2', 'frown'])
-    const after = f.linked().length
-    f.settle(3_000)
-    expect(f.linked().slice(after).filter((m) => m.num === 90001)).toEqual([])
   })
 })

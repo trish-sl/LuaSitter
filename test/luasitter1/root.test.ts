@@ -1,6 +1,6 @@
 // LuaSitter1 LSroot and LSroot-security.
 import { describe, it, expect } from 'vitest'
-import { buildFurniture, LS1_SCRIPTS, OWNER } from '../helpers/furniture.js'
+import { buildFurniture, GROUP, LS1_SCRIPTS, OTHER_GROUP, OWNER } from '../helpers/furniture.js'
 import type { Furniture, Avatar } from '../helpers/furniture.js'
 import { owner, sources } from './_helpers.js'
 
@@ -22,6 +22,52 @@ describe('LuaSitter1 LSroot', () => {
     expect(f.playing(alice)).toEqual(['anim1'])
     f.touch(alice, 1)
     expect(f.lastDialog(alice).buttons).toContain('Sit2')
+  })
+
+  it('90005 carries how long the click was held, and a click whose avatar logs off sends none', async () => {
+    const f = await buildFurniture({ sources: LS1_SCRIPTS, scripts: ['LSroot'], prims: 2 })
+    f.start()
+    const alice = f.avatar('Alice')
+    const menus = () => f.linked().filter((m) => m.num === 90005)
+    f.touch(alice, 1, { hold: 1_500 })
+    f.settle(2_000)
+    expect(menus()).toHaveLength(1)
+    expect(menus()[0]!.id).toBe(alice.key)
+    expect(Number(menus()[0]!.str)).toBeCloseTo(1.5, 0)
+    f.press(alice)
+    f.logOff(alice)
+    f.release(alice)
+    expect(menus()).toHaveLength(1)
+    f.logOn(alice)
+    // Second Life gives the first click after that no touch_start, only touch_end: one 90005 with the
+    // time since the lost click (as AVsitter1). The click after it is timed normally.
+    f.touch(alice)
+    expect(menus()).toHaveLength(2)
+    f.touch(alice)
+    expect(menus()).toHaveLength(3)
+    expect(Number(menus()[2]!.str)).toBeLessThan(0.2)
+  })
+
+  it('MTYPE 2: a short click plays the next pose, a click held over 2 s opens the menu', async () => {
+    const f = await buildFurniture({
+      sources: LS1_SCRIPTS,
+      scripts: ['LSsit'],
+      notecards: { LSpos: 'MTYPE 2\nSITTER 0\nPOSE Sit1|anim1\nPOSE Sit2|anim2\n{Sit1}<0,0,0.5><0,0,0>\n{Sit2}<0,0,0.5><0,0,0>' },
+      animations: ['anim1', 'anim2'],
+    })
+    f.start()
+    f.settle(5_000)
+    const alice = f.avatar('Alice')
+    f.sit(alice)
+    const shown = f.dialogsFor(alice).length
+    f.touch(alice)
+    f.settle(2_000)
+    expect(f.playing(alice)).toEqual(['anim2'])
+    expect(f.dialogsFor(alice)).toHaveLength(shown)
+    f.touch(alice, 1, { hold: 2_500 })
+    f.settle(3_000)
+    expect(f.playing(alice)).toEqual(['anim2'])
+    expect(f.dialogsFor(alice)).toHaveLength(shown + 1)
   })
 })
 
@@ -156,7 +202,9 @@ describe('LuaSitter1 LSroot-security: GROUP ONLY and refused touches', () => {
     const f = await secured()
     const alice = f.avatar('Alice')
     const bob = f.avatar('Bob')
-    sec(f).mock('llSameGroup', (_ctx, args) => (String(args[0]).toLowerCase() === alice.key ? 1 : 0))
+    f.setGroup(GROUP)
+    f.wearTag(alice, GROUP)
+    f.wearTag(bob, OTHER_GROUP)
     await setTo(f, 2)
     f.touch(alice, 1)
     expect(menusFor(f, alice)).toBe(1)
@@ -168,6 +216,18 @@ describe('LuaSitter1 LSroot-security: GROUP ONLY and refused touches', () => {
     f.sit(bob)
     f.settle(6_000)
     expect(unsat(f)).toEqual([bob.key])
+  })
+
+  it('GROUP ONLY follows the active group: no tag is refused, and changing the tag changes the answer', async () => {
+    const f = await secured()
+    const alice = f.avatar('Alice')
+    f.setGroup(GROUP)
+    await setTo(f, 2)
+    f.touch(alice, 1)
+    expect(menusFor(f, alice)).toBe(0)
+    f.wearTag(alice, GROUP)
+    f.touch(alice, 1)
+    expect(menusFor(f, alice)).toBe(1)
   })
 
   it('an inventory change does not check the sitters again', async () => {

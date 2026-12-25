@@ -2,11 +2,11 @@
 // the sit scripts in a child prim, several avatars sitting or standing at once, permission answers, and a
 // sit script copy added at run time.
 import { describe, it, expect } from 'vitest'
-import { addScript } from '@rezless/vitest'
 import path from 'node:path'
+import { addScript } from '@rezless/vitest'
 import { buildFurniture, LS2_SCRIPTS, OWNER, REGION } from '../../helpers/furniture.js'
 import type { Avatar, Furniture } from '../../helpers/furniture.js'
-import { align, debugChat, FRAME, linked, plugin, poses, problems, sitNow, standNow, wa } from './_helpers.js'
+import { align, debugChat, FRAME, linked, plugin, poses, problems, sitNow, standNow, wa, card, anims, seatCard, frames } from './_helpers.js'
 
 const COUPLE = `SITTER 0|Left
 SYNC Cuddle|cud_a
@@ -56,22 +56,6 @@ function gendered(f: Furniture, name: string, male: boolean): Avatar {
 
 const PRIM_TEXT = 26
 
-/** n sitters, each with SYNC Hug (hug_N) first, then POSE Relax (relax_N). */
-function card(n: number): string {
-  const lines: string[] = []
-  for (let i = 0; i < n; i++) {
-    lines.push(`SITTER ${i}|Seat${i}`, `SYNC Hug|hug_${i}`, `POSE Relax|relax_${i}`,
-      `{Hug}<${i},0,0.5><0,0,0>`, `{Relax}<${i},0,0.5><0,0,90>`)
-  }
-  return lines.join('\n')
-}
-
-function anims(n: number): string[] {
-  const a: string[] = []
-  for (let i = 0; i < n; i++) a.push(`hug_${i}`, `relax_${i}`)
-  return a
-}
-
 interface Opts {
   card?: string
   extra?: string[]
@@ -96,15 +80,6 @@ async function furniture(n: number, opts: Opts = {}): Promise<Furniture> {
   opts.descs?.forEach((d, i) => { f.prims[i]!.description = d })
   f.start()
   return f
-}
-
-const frames = (f: Furniture, n: number) => f.advance(n * FRAME + 1)
-
-/** n "[LS]sit" copies, one prim each; seat i plays Sit|anim(i+1). */
-function seatCard(n: number, head = ''): string {
-  const lines: string[] = head ? [head] : []
-  for (let i = 0; i < n; i++) lines.push(`SITTER ${i}|Seat${i}`, `POSE Sit|anim${i + 1}`, `{Sit}<${i},0,0.5><0,0,0>`)
-  return lines.join('\n')
 }
 
 describe('LuaSitter2 sitting', () => {
@@ -738,5 +713,26 @@ ANIM Lie1|smile|5`
     expect(f.playing(bob)).toContain('anim2')
     expect(f.rezzed().map((l) => l.prims[0]!.name)).toEqual(['ball'])
     expect(f.linked()).toContainEqual({ num: 90001, str: 'smile', id: bob.key })
+  })
+})
+
+describe('pushed avatars', () => {
+  it('a push moves a standing avatar but not a sitter: seat, pose and menu stay, and the pushed one can sit', async () => {
+    const f = await couple()
+    const alice = f.avatar('Alice')
+    const bob = f.avatar('Bob')
+    f.sit(alice)
+    const seat = f.positionOf(alice)
+    const stood = f.positionOf(bob)
+    f.push(alice, { x: 10, y: 0, z: 10 })
+    f.push(bob, { x: 10, y: 0, z: 0 })
+    expect(f.positionOf(alice)).toEqual(seat)
+    expect(f.positionOf(bob).x).toBeGreaterThan(stood.x)
+    expect(f.seated.map((a) => a.key)).toEqual([alice.key])
+    expect(f.playing(alice)).toEqual(['cud_a'])
+    f.touch(alice)
+    expect(f.lastDialog(alice).buttons).toContain('Talk')
+    f.sit(bob)
+    expect(f.playing(bob)).toEqual(['cud_b'])
   })
 })

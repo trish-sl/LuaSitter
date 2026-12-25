@@ -43,6 +43,8 @@
     crashing: at most 1000 menu entries per SITTER section, and room is kept for the
     next growth of a section's tables. The "SYNC in every section" check is skipped
     then (the sections after that line were not read).
+  - FIX: ANIMS counts the animations of ANIM and BUTTON lines as used, and knows Second
+    Life's built-in animations.
 ]]
 
 local VERSION = "3.0-lua1"
@@ -67,45 +69,35 @@ local function sub0(s: string, a: number, b: number): string
     return ll.GetSubString(s, if a >= 0 then a + 1 else a, if b >= 0 then b + 1 else b)
 end
 
+local function trim(s: string): string
+    return string.match(s, "^%s*(.*%S)") or ""
+end
+
 local function readNotecard(name: string, onLine: (string, number) -> (), onDone: (number) -> ())
     local lineNo = 1
     local query: uuid? = nil
     local handler: any = nil
-    local function finish()
-        if handler then
-            LLEvents:off("dataserver", handler)
-            handler = nil
-        end
-        onDone(lineNo - 1)
-    end
-    local function pump()
-        while true do
-            local data = ll.GetNotecardLineSync(name, lineNo)
-            if data == NAK then
-                query = ll.GetNotecardLine(name, lineNo)
-                return
-            elseif data == EOF then
-                finish()
+    -- data = line lineNo; goes on with the next lines until one is not cached by the
+    -- simulator (NAK): that one is asked for and comes as a dataserver event
+    local function read(data: string)
+        while data ~= NAK do
+            if data == EOF then
+                LLEvents:off("dataserver", handler)
+                onDone(lineNo - 1)
                 return
             end
             onLine(data, lineNo)
             lineNo += 1
+            data = ll.GetNotecardLineSync(name, lineNo)
         end
+        query = ll.GetNotecardLine(name, lineNo)
     end
     handler = LLEvents:on("dataserver", function(qid: uuid, data: string)
-        if qid ~= query then
-            return
+        if qid == query then
+            read(data)
         end
-        query = nil
-        if data == EOF then
-            finish()
-            return
-        end
-        onLine(data, lineNo)
-        lineNo += 1
-        pump()
     end)
-    pump()
+    read(ll.GetNotecardLineSync(name, lineNo))
 end
 
 local function Owner_Say(say: string)
@@ -120,19 +112,19 @@ local function beginCheck(title: string)
 end
 
 local function inUtilitiesBox(): boolean
-    return ll.SubStringIndex(ll.GetObjectName(), "Utilities") ~= nil
+    return string.find(ll.GetObjectName(), "Utilities", 1, true) ~= nil
 end
 
 local function permLetters(perms: number): string
     local t = {}
-    if bit32.band(perms, PERM_COPY) ~= 0 then
-        table.insert(t, "C")
+    if bit32.btest(perms, PERM_COPY) then
+        t[#t + 1] = "C"
     end
-    if bit32.band(perms, PERM_MODIFY) ~= 0 then
-        table.insert(t, "M")
+    if bit32.btest(perms, PERM_MODIFY) then
+        t[#t + 1] = "M"
     end
-    if bit32.band(perms, PERM_TRANSFER) ~= 0 then
-        table.insert(t, "T")
+    if bit32.btest(perms, PERM_TRANSFER) then
+        t[#t + 1] = "T"
     end
     return table.concat(t, "/")
 end
@@ -210,21 +202,21 @@ local function checkPerms()
     for i = 1, total do
         local item = ll.GetInventoryName(INVENTORY_ANIMATION, i)
         local perms = ll.GetInventoryPermMask(item, MASK_NEXT)
-        if bit32.band(perms, PERM_COPY) ~= 0 then
-            if bit32.band(perms, PERM_TRANSFER) ~= 0 then
+        if bit32.btest(perms, PERM_COPY) then
+            if bit32.btest(perms, PERM_TRANSFER) then
                 Owner_Say(item .. " is COPY-TRANSFER!")
                 copy_trans_count += 1
             else
                 copy_count += 1
             end
-        elseif bit32.band(perms, PERM_TRANSFER) ~= 0 then
+        elseif bit32.btest(perms, PERM_TRANSFER) then
             trans_count += 1
         end
     end
-    Owner_Say(tostring(total) .. " anims total")
-    Owner_Say(tostring(trans_count) .. " anims are TRANSFER")
-    Owner_Say(tostring(copy_count) .. " anims are COPY.")
-    Owner_Say(tostring(copy_trans_count) .. " anims are COPY-TRANSFER!")
+    Owner_Say(total .. " anims total")
+    Owner_Say(trans_count .. " anims are TRANSFER")
+    Owner_Say(copy_count .. " anims are COPY.")
+    Owner_Say(copy_trans_count .. " anims are COPY-TRANSFER!")
     endCheck(isLastStep())
 end
 
@@ -236,7 +228,7 @@ end
 local function posCard(n: number?): string
     if n then
         -- per-sitter notecard: never "LSpos 1", the name Second Life gives a duplicate copy
-        return "LSpos sitter " .. tostring(n)
+        return "LSpos sitter " .. n
     end
     if ll.GetInventoryType("LSpos") ~= INVENTORY_NOTECARD and ll.GetInventoryType("AVpos") == INVENTORY_NOTECARD then
         return "AVpos"
@@ -245,6 +237,24 @@ local function posCard(n: number?): string
 end
 local NOTECARD_BASENAME = posCard()
 local ANIM_DIALOG_CHANNEL = -268534
+
+-- Second Life's built-in animations (lower case): they play without being in inventory.
+-- "express_embarrased" is Second Life's own spelling; its "_emote" has two s.
+local BUILTIN_ANIMS = "|aim_l_bow|aim_r_bazooka|aim_r_handgun|aim_r_rifle|angry_fingerwag|angry_tantrum|away|backflip"
+    .. "|blowkiss|bow|brush|busy|clap|courtbow|crouch|crouchwalk|dance1|dance2|dance3|dance4|dance5|dance6|dance7"
+    .. "|dance8|dead|drink|express_afraid|express_afraid_emote|express_anger|express_anger_emote|express_bored"
+    .. "|express_bored_emote|express_cry|express_cry_emote|express_disdain|express_embarrased|express_embarrassed_emote"
+    .. "|express_frown|express_kiss|express_laugh|express_laugh_emote|express_open_mouth|express_repulsed"
+    .. "|express_repulsed_emote|express_sad|express_sad_emote|express_shrug|express_shrug_emote|express_smile"
+    .. "|express_surprise|express_surprise_emote|express_tongue_out|express_toothsmile|express_wink|express_wink_emote"
+    .. "|express_worry|express_worry_emote|falldown|female_walk|fist_pump|fly|flyslow|hello|hold_l_bow|hold_r_bazooka"
+    .. "|hold_r_handgun|hold_r_rifle|hold_throw_r|hover|hover_down|hover_up|impatient|jump|jumpforjoy|kick_roundhouse_r"
+    .. "|kissmybutt|land|laugh_short|motorcycle_sit|musclebeach|no_head|no_unhappy|nyanya"
+    .. "|peace|point_me|point_you|prejump|punch_l|punch_onetwo|punch_r|rps_countdown|rps_paper|rps_rock|rps_scissors"
+    .. "|run|salute|shoot_l_bow|shout|sit|sit_female|sit_generic|sit_ground|sit_ground_constrained|sit_to_stand|sleep"
+    .. "|smoke_idle|smoke_inhale|smoke_throw_down|snapshot|soft_land|stand|stand_1|stand_2|stand_3|stand_4|standup"
+    .. "|stretch|stride|surf|sword_strike_r|talk|throw_r|tryon_shirt|turn_180|turnback_180|turnleft|turnright"
+    .. "|type|walk|whisper|whistle|wink_hollywood|yes_happy|yes_head|yoga_float|"
 
 local function checkAnims(onDone: () -> ())
     local last = isLastStep()
@@ -272,7 +282,7 @@ local function checkAnims(onDone: () -> ())
         -- the cards [LS]sit reads: sitter 1 and up, no leading zero
         if string.match(n, "^LSpos sitter [1-9]%d*$") and not seen[n] then
             seen[n] = true
-            table.insert(cards, n)
+            cards[#cards + 1] = n
         end
     end
 
@@ -283,7 +293,7 @@ local function checkAnims(onDone: () -> ())
 
     local function onLine(data: string, _n: number)
         data = sub0(data, idx0(data, "◆") + 1, 99999)
-        data = ll.StringTrim(data, STRING_TRIM)
+        data = trim(data)
         local sp = idx0(data, " ")
         local command = sub0(data, 0, sp - 1)
         local parts = ll.ParseString2List(sub0(data, sp + 1, 99999), { " | ", " |", "| ", "|" }, {})
@@ -291,7 +301,9 @@ local function checkAnims(onDone: () -> ())
             -- every other element after the pose name
             for i = 2, #parts, 2 do
                 local anim = parts[i]
-                if ll.GetInventoryType(anim) ~= INVENTORY_ANIMATION then
+                -- FIX: Second Life's own animations (dance1, sit_ground...) were "not found"
+                if ll.GetInventoryType(anim) ~= INVENTORY_ANIMATION
+                    and not string.find(BUILTIN_ANIMS, "|" .. string.lower(anim) .. "|", 1, true) then
                     not_found_count += 1
                     Owner_Say("Animation '" .. anim .. "' not found in inventory!")
                 end
@@ -308,6 +320,15 @@ local function checkAnims(onDone: () -> ())
             end
         elseif command == "MENU" or command == "SITTER" then
             is_variable_speed_submenu = (command == "MENU" and parts[#parts] == "V")
+        else
+            -- FIX: animations played by other lines (ANIM expressions, BUTTON 90001) were listed
+            -- as unused, and YES deleted them
+            for _, p in ll.ParseString2List(sub0(data, sp + 1, 99999), { "|", ":" }, {}) do
+                p = trim(p)
+                if used[p] == nil and ll.GetInventoryType(p) == INVENTORY_ANIMATION then
+                    used[p] = false
+                end
+            end
         end
     end
 
@@ -331,7 +352,7 @@ local function checkAnims(onDone: () -> ())
             end
             if used[anim_basename] == nil and name ~= "AVhipfix" and name ~= "LShipfix" then
                 Owner_Say("Animation '" .. name .. "' found in inventory but not used in notecard!")
-                table.insert(unused, name)
+                unused[#unused + 1] = name
             end
         end
         if #unused == 0 then
@@ -353,7 +374,7 @@ local function checkAnims(onDone: () -> ())
             Owner_Say("timeout")
             finish()
         end)
-        ll.Dialog(ll.GetOwner(), "\n" .. tostring(#unused)
+        ll.Dialog(ll.GetOwner(), "\n" .. #unused
             .. " unused (surplus) anims were found. Do you want to delete them?\n\nMake sure you take a backup of your work first!",
             { "YES", "NO" }, ANIM_DIALOG_CHANNEL)
     end
@@ -423,22 +444,6 @@ for _, c in { "RLV", "WAITPOSE", "DOMPOSE", "SUBPOSE", "SUBCONTROL", "HTEXT", "O
     NEEDS[c] = { "[LS]root-RLV", "[AV]root-RLV" }
 end
 
--- Second Life's built-in animations (lower case): they play without being in inventory
-local BUILTIN_ANIMS = "|aim_l_bow|aim_r_bazooka|aim_r_handgun|aim_r_rifle|angry_fingerwag|angry_tantrum|away|backflip"
-    .. "|blowkiss|bow|brush|busy|clap|courtbow|crouch|crouchwalk|cry|dance1|dance2|dance3|dance4|dance5|dance6|dance7"
-    .. "|dance8|dead|drink|express_afraid|express_afraid_emote|express_anger|express_anger_emote|express_bored"
-    .. "|express_bored_emote|express_cry|express_cry_emote|express_disdain|express_embarrased|express_embarrased_emote"
-    .. "|express_frown|express_kiss|express_laugh|express_laugh_emote|express_open_mouth|express_repulsed"
-    .. "|express_repulsed_emote|express_sad|express_sad_emote|express_shrug|express_shrug_emote|express_smile"
-    .. "|express_surprise|express_surprise_emote|express_tongue_out|express_toothsmile|express_wink|express_wink_emote"
-    .. "|express_worry|express_worry_emote|falldown|female_walk|fist_pump|fly|flyslow|hello|hold_l_bow|hold_r_bazooka"
-    .. "|hold_r_handgun|hold_r_rifle|hold_throw_r|hover|hover_down|hover_up|impatient|jump|jumpforjoy|kick_roundhouse_r"
-    .. "|kissmybutt|kneel_left|kneel_right|land|laugh_short|lol|motorcycle_sit|musclebeach|no_head|no_unhappy|nyanya"
-    .. "|peace|point_me|point_you|prejump|punch_l|punch_onetwo|punch_r|rps_countdown|rps_paper|rps_rock|rps_scissors"
-    .. "|run|salute|shoot_l_bow|shout|sit|sit_female|sit_generic|sit_ground|sit_ground_constrained|sit_to_stand|sleep"
-    .. "|smoke_idle|smoke_inhale|smoke_throw_down|snapshot|soft_land|stand|stand_1|stand_2|stand_3|stand_4|standup"
-    .. "|stretch|stride|surf|sword_strike_r|talk|target|throw_r|tryon_shirt|turn_180|turnback_180|turnleft|turnright"
-    .. "|type|uphillwalk|walk|whisper|whistle|wink_hollywood|yes_happy|yes_head|yoga_float|"
 
 -- what [LS]sit reads as a vector: tovector, or the first three numbers like LSL's cast
 local function toVec(s: string): vector?
@@ -460,7 +465,7 @@ local function sitScriptCount(): number
     for _, base in { "[LS]sit", "[AV]sitA" } do
         if ll.GetInventoryType(base) == INVENTORY_SCRIPT then
             local n = 1
-            while ll.GetInventoryType(base .. " " .. tostring(n)) == INVENTORY_SCRIPT do
+            while ll.GetInventoryType(base .. " " .. n) == INVENTORY_SCRIPT do
                 n += 1
             end
             best = math.max(best, n)
@@ -487,7 +492,7 @@ local function checkNotecard(onDone: () -> ())
         local n = ll.GetInventoryName(INVENTORY_NOTECARD, i)
         local num = tonumber(string.match(n, "^LSpos sitter ([1-9]%d*)$") or "")
         if num then
-            table.insert(cards, { name = n, sitter = num })
+            cards[#cards + 1] = { name = n, sitter = num }
             own[num] = true
         end
     end
@@ -510,7 +515,7 @@ local function checkNotecard(onDone: () -> ())
 
     local function problem(lineNo: number, text: string)
         problems += 1
-        Owner_Say(card .. " line " .. tostring(lineNo) .. ": " .. text)
+        Owner_Say(card .. " line " .. lineNo .. ": " .. text)
     end
 
     local function stopFull(lineNo: number)
@@ -523,7 +528,7 @@ local function checkNotecard(onDone: () -> ())
     -- bytes) while the old one is still held, which the 6000-byte margin alone does not
     -- foresee for a big section. Each section has its own tables (names, origs, syncs).
     local function growBytes(c: number): number
-        if c > 0 and bit32.band(c, c - 1) == 0 then
+        if c > 0 and not bit32.btest(c, c - 1) then
             return c * 64
         end
         return 0
@@ -540,36 +545,36 @@ local function checkNotecard(onDone: () -> ())
             return
         end
         local data = raw
-        local diamond = ll.SubStringIndex(data, "◆")
+        local diamond = string.find(data, "◆", 1, true)
         if diamond then
-            data = ll.GetSubString(data, diamond + 1, -1)
+            data = string.sub(data, diamond + #"◆")
         end
-        data = ll.StringTrim(data, STRING_TRIM_HEAD)
-        if ll.StringTrim(data, STRING_TRIM) == "" then
+        data = string.match(data, "^%s*(.*)")
+        if trim(data) == "" then
             return
         end
-        local sp = ll.SubStringIndex(data, " ")
-        local command = if sp then ll.GetSubString(data, 1, sp - 1) else ll.GetSubString(data, 1, -2)
-        local rest = if sp then ll.GetSubString(data, sp + 1, -1) else data
-        local parts = ll.ParseStringKeepNulls(rest, { " | ", " |", "| ", "|" }, {})
-        local part0 = ll.StringTrim(parts[1] or "", STRING_TRIM)
+        local sp = string.find(data, " ", 1, true)
+        local command = if sp then string.sub(data, 1, sp - 1) else string.sub(data, 1, -2)
+        local rest = if sp then string.sub(data, sp + 1) else data
+        local parts = string.split((string.gsub(rest, " ?| ?", "|")), "|")
+        local part0 = trim(parts[1] or "")
 
-        if ll.GetSubString(data, 1, 1) == "{" then
+        if string.sub(data, 1, 1) == "{" then
             if skip then
                 return
             end
-            local close = ll.SubStringIndex(data, "}")
+            local close = string.find(data, "}", 1, true)
             if not close then
                 problem(lineNo, "position line without '}' (ignored)")
                 return
             end
-            local name = ll.StringTrim(ll.GetSubString(data, 2, close - 1), STRING_TRIM)
+            local name = trim(string.sub(data, 2, close - 1))
             local known = names[section] or {}
             if known[name] == nil and known["P:" .. name] == nil then
                 local hint = if (utf8.len(name) or #name) > 23 then " (pose names are cut to 23 characters)" else ""
                 problem(lineNo, "position for '" .. name .. "', but no pose of that name above it (ignored)" .. hint)
             end
-            local vparts = ll.ParseStringKeepNulls(ll.ReplaceSubString(ll.GetSubString(data, close + 1, -1), " ", "", 0), { "<" }, {})
+            local vparts = string.split((string.gsub(string.sub(data, close + 1), " ", "")), "<")
             if toVec("<" .. (vparts[2] or "")) == nil or toVec("<" .. (vparts[3] or "")) == nil then
                 problem(lineNo, "position or rotation is not a <x,y,z> vector (read as <0,0,0>)")
             end
@@ -617,8 +622,8 @@ local function checkNotecard(onDone: () -> ())
                 skip = own[n] == true
                 if string.match(part0, "^[-+]?%d") and sitters > 0 and (n < 0 or n >= sitters) then
                     skip = true
-                    problem(lineNo, "SITTER " .. tostring(n) .. " is not used: there are sit scripts for SITTER 0 to "
-                        .. tostring(sitters - 1))
+                    problem(lineNo, "SITTER " .. n .. " is not used: there are sit scripts for SITTER 0 to "
+                        .. (sitters - 1))
                 end
             end
             return
@@ -627,7 +632,7 @@ local function checkNotecard(onDone: () -> ())
             return
         end
         if family == "PROP" then
-            local object = ll.StringTrim(parts[2] or "", STRING_TRIM)
+            local object = trim(parts[2] or "")
             if object ~= "" and ll.GetInventoryType(object) ~= INVENTORY_OBJECT then
                 problem(lineNo, "prop object '" .. object .. "' is not in inventory")
             end
@@ -679,7 +684,7 @@ local function checkNotecard(onDone: () -> ())
             if newSync then
                 local s = syncs[section] or {}
                 syncs[section] = s
-                s[cut] = card .. " line " .. tostring(lineNo)
+                s[cut] = card .. " line " .. lineNo
                 count[3] += 1
             end
         end
@@ -687,7 +692,7 @@ local function checkNotecard(onDone: () -> ())
             -- animation, seconds, animation, seconds... (a last M / F marks a gender pose)
             local seq = table.move(parts, 2, #parts, 1, {})
             if #seq > 0 then
-                seq[#seq] = ll.StringTrim(seq[#seq], STRING_TRIM)
+                seq[#seq] = trim(seq[#seq])
             end
             for i = 1, #seq, 2 do
                 local anim = seq[i]
@@ -722,7 +727,7 @@ local function checkNotecard(onDone: () -> ())
                         for o = 0, sitters - 1 do
                             local other = syncs[o]
                             if other == nil or other[name] == nil then
-                                table.insert(lacking, tostring(o))
+                                lacking[#lacking + 1] = tostring(o)
                             end
                         end
                         if #lacking > 0 then
@@ -736,7 +741,7 @@ local function checkNotecard(onDone: () -> ())
         if problems == 0 then
             Owner_Say("No problems found.")
         else
-            Owner_Say(tostring(problems) .. " problem(s) found.")
+            Owner_Say(problems .. " problem(s) found.")
         end
         endCheck(last)
         onDone()
@@ -801,9 +806,9 @@ local function setupLines(): {string}
     for i = 1, ll.GetInventoryNumber(INVENTORY_ALL) do
         local name = ll.GetInventoryName(INVENTORY_ALL, i)
         if matchesCore(name, LS_NAMES) then
-            table.insert(ls, name)
+            ls[#ls + 1] = name
         elseif matchesCore(name, AV_NAMES) then
-            table.insert(av, name)
+            av[#av + 1] = name
         end
     end
     local kind
@@ -818,19 +823,19 @@ local function setupLines(): {string}
     end
     local lines = {
         "setup: " .. kind,
-        "LuaSitter scripts (" .. tostring(#ls) .. "): " .. table.concat(ls, ", "),
-        "AVsitter scripts (" .. tostring(#av) .. "): " .. table.concat(av, ", "),
+        "LuaSitter scripts (" .. #ls .. "): " .. table.concat(ls, ", "),
+        "AVsitter scripts (" .. #av .. "): " .. table.concat(av, ", "),
         "pose notecard: " .. NOTECARD_BASENAME,
     }
     if ll.GetInventoryType("LSpos") == INVENTORY_NOTECARD and ll.GetInventoryType("AVpos") == INVENTORY_NOTECARD then
-        table.insert(lines, "BOTH LSpos and AVpos notecards! LuaSitter reads LSpos only; remove the one you don't use.")
+        lines[#lines + 1] = "BOTH LSpos and AVpos notecards! LuaSitter reads LSpos only; remove the one you don't use."
     end
     -- "LSpos 1", "AVpos 2"...: the names Second Life gives duplicate copies (for example
     -- after giving or updating a notecard that already exists). LuaSitter never reads them.
     for i = 1, ll.GetInventoryNumber(INVENTORY_NOTECARD) do
         local n = ll.GetInventoryName(INVENTORY_NOTECARD, i)
         if string.match(n, "^LSpos %d+$") or string.match(n, "^AVpos %d+$") then
-            table.insert(lines, "DUPLICATE notecard \"" .. n .. "\" (a copy Second Life made?). It is not read; delete it. Per-sitter notecards are named \"LSpos sitter N\".")
+            lines[#lines + 1] = "DUPLICATE notecard \"" .. n .. "\" (a copy Second Life made?). It is not read; delete it. Per-sitter notecards are named \"LSpos sitter N\"."
         end
     end
     return lines
@@ -919,9 +924,9 @@ local function reportRun(menu_channel: number)
     add_out("next perms:[" .. permLetters(ll.GetObjectPermMask(MASK_NEXT)) .. "]", false)
 
     local primCount = ll.GetObjectPrimCount(ll.GetKey())
-    add_out("total prims: " .. tostring(primCount), false)
+    add_out("total prims: " .. primCount, false)
 
-    add_out("my link number: " .. tostring(ll.GetLinkNumber()), false)
+    add_out("my link number: " .. ll.GetLinkNumber(), false)
 
     -- Script family (LuaSitter / AVsitter / mixed)
     add_out("\n----SETUP----", false)
@@ -934,7 +939,7 @@ local function reportRun(menu_channel: number)
     add_out("Prim, Name, Desc", false)
     if primCount > 1 then
         for i = 1, primCount do
-            add_out(tostring(i) .. ", " .. ll.DumpList2String(ll.GetLinkPrimitiveParams(i, { PRIM_NAME, PRIM_DESC }), ", "), false)
+            add_out(i .. ", " .. ll.DumpList2String(ll.GetLinkPrimitiveParams(i, { PRIM_NAME, PRIM_DESC }), ", "), false)
         end
     else
         add_out("0, " .. ll.DumpList2String(ll.GetLinkPrimitiveParams(0, { PRIM_NAME, PRIM_DESC }), ", "), false)
@@ -953,21 +958,21 @@ local function reportRun(menu_channel: number)
             local name = ll.GetInventoryName(itype, i)
             if name ~= SCRIPT then
                 local perms = ll.GetInventoryPermMask(name, MASK_OWNER)
-                if itype == INVENTORY_NOTECARD and bit32.band(perms, PERM_COPY) ~= 0 then
-                    table.insert(notecards_to_read, name)
+                if itype == INVENTORY_NOTECARD and bit32.btest(perms, PERM_COPY) then
+                    notecards_to_read[#notecards_to_read + 1] = name
                 end
                 local perms_owner = permLetters(perms)
                 local perms_next = permLetters(ll.GetInventoryPermMask(name, MASK_NEXT))
 
                 local warnings = ""
-                if ll.SubStringIndex(name, "  ") ~= nil then
+                if string.find(name, "  ", 1, true) ~= nil then
                     warnings ..= "~DOUBLE-SPACE IN NAME!~"
                 end
                 if itype == INVENTORY_SCRIPT and ll.GetScriptState(name) == false then
                     warnings ..= "~NOT RUNNING!~"
                 end
                 count += 1
-                add_out(tostring(count) .. "." .. name .. " [" .. perms_owner .. "][" .. perms_next .. "]" .. warnings, false)
+                add_out(count .. "." .. name .. " [" .. perms_owner .. "][" .. perms_next .. "]" .. warnings, false)
             end
         end
     end

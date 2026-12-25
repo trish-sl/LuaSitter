@@ -55,6 +55,8 @@
       so the /5 commands listen to the new owner.
     - Vectors with text after a number ("<0,0,0.6x>") are read as LSL's (vector) cast
       reads them.
+    - FIX: the name box of [NEW] > [SYNC] opens however many sitters there are (its text
+      is cut at llTextBox's 512 bytes).
 ]]
 
 local VERSION = "3.0-lua1"
@@ -91,17 +93,16 @@ local function isKey(s: string?): boolean
     return s ~= nil and s ~= "" and s ~= NULL and touuid(s) ~= nil
 end
 
-local function int(v: any): number
-    if type(v) == "number" then
-        return if v >= 0 then math.floor(v) else math.ceil(v)
+local function int(s: string): number
+    local n = tonumber(string.match(s, "^%s*([-+]?%d+)")) or 0
+    if n == 0 and #s > 2 then -- "0x1F": hexadecimal
+        local sign, hex = string.match(s, "^%s*([-+]?)0[xX](%x+)")
+        if hex then
+            n = tonumber(hex, 16) or 0
+            return if sign == "-" then -n else n
+        end
     end
-    local s = tostring(v or "")
-    local sign, hex = string.match(s, "^%s*([-+]?)0[xX](%x+)")
-    if hex then
-        local n = tonumber(hex, 16) or 0
-        return if sign == "-" then -n else n
-    end
-    return tonumber(string.match(s, "^%s*([-+]?%d+)")) or 0
+    return n
 end
 
 -- Reads a vector as LSL's (vector) cast does (like sscanf "<%f,%f,%f"): each number as far
@@ -134,15 +135,8 @@ local function rot(s: any): quaternion
     return torotation(tostring(s or "")) or ZERO_ROTATION
 end
 
-local function L(t: {any}, i: number): string
-    if i < 0 then
-        i = #t + 1 + i
-    end
-    local v = t[i]
-    if v == nil then
-        return ""
-    end
-    return tostring(v)
+local function L(t: {string}, i: number): string
+    return t[i] or ""
 end
 
 local function startsWith(s: string, p: string): boolean
@@ -150,20 +144,14 @@ local function startsWith(s: string, p: string): boolean
 end
 
 local function replace(s: string, search: string, rep: string): string
-    return ll.ReplaceSubString(s, search, rep, 0)
-end
-
-local function split(s: string, sep: string): {string}
-    return ll.ParseStringKeepNulls(s, {sep}, {})
+    return table.concat(string.split(s, search), rep)
 end
 
 local function orderButtons(b: {string}): {string}
+    -- rows of 3 from the end (the last 12 buttons at most), top row first
     local out = {}
-    local n = #b
-    for _, r in { {n - 2, n}, {n - 5, n - 3}, {n - 8, n - 6}, {n - 11, n - 9} } do
-        for i = math.max(r[1], 1), r[2] do
-            table.insert(out, b[i])
-        end
+    for last = #b, #b - 9, -3 do
+        table.move(b, math.max(last - 2, 1), last, #out + 1, out)
     end
     return out
 end
@@ -373,7 +361,7 @@ local function get_choices(): {string}
     if adding == "[FACE]" then
         total = #facial_anim_list
         for i = start + 1, math.min(finish, total) do
-            table.insert(options, facial_anim_list[i])
+            options[#options + 1] = facial_anim_list[i]
         end
     else
         local invtype = INVENTORY_ANIMATION
@@ -385,7 +373,7 @@ local function get_choices(): {string}
         while i < finish and i < total do
             local name = ll.GetInventoryName(invtype, i + 1)
             if not table.find(helper_names, name) then -- (not the helper object)
-                table.insert(options, name)
+                options[#options + 1] = name
             end
             i += 1
         end
@@ -428,29 +416,27 @@ local function choice_menu(options: {string}, menu_text: string)
         if total > 511 then
             local share = math.floor((511 - fixed) / #options)
             for i, item in options do
-                local room = share - #(i .. ".") - #"..\n"
-                if #(i .. "." .. item .. "\n") > share then
+                local room = share - #(i .. ".\n")
+                if #item > room then
                     local n = charLen(item)
-                    while n > 0 and #ll.GetSubString(item, 1, n) > room do
+                    while n > 0 and #ll.GetSubString(item, 1, n) > room - 2 do
                         n -= 1
                     end
-                    local cut = if n > 0 then ll.GetSubString(item, 1, n) else ""
-                    lines[i] = i .. "." .. cut .. "..\n"
-                else
-                    lines[i] = i .. "." .. item .. "\n"
+                    item = (if n > 0 then ll.GetSubString(item, 1, n) else "") .. ".."
                 end
+                lines[i] = i .. "." .. item .. "\n"
             end
         end
         for i in lines do
-            table.insert(menu_items, tostring(i))
+            menu_items[#menu_items + 1] = tostring(i)
         end
         menu_text ..= table.concat(lines)
         if adding == "[SYNC]" and sitter_count > 1 then
-            table.insert(menu_items, "[DONE]")
+            menu_items[#menu_items + 1] = "[DONE]"
         end
-        table.insert(menu_items, "[BACK]")
-        table.insert(menu_items, "[<<]")
-        table.insert(menu_items, "[>>]")
+        menu_items[#menu_items + 1] = "[BACK]"
+        menu_items[#menu_items + 1] = "[<<]"
+        menu_items[#menu_items + 1] = "[>>]"
     end
     ll.Dialog(K(controller), menu_text, orderButtons(menu_items), comm_channel)
 end
@@ -483,7 +469,9 @@ local function done_choosing_anims()
     for i, anim in chosen_animations do
         text[i] = "\nSITTER " .. i - 1 .. ": " .. anim
     end
-    ll.TextBox(K(controller), "\nType a menu name for " .. adding_text .. table.concat(text), comm_channel)
+    -- FIX: with many sitters and long animation names the text passed llTextBox's 512 bytes,
+    -- and the box did not open (upstream too). (Animation names are ASCII.)
+    ll.TextBox(K(controller), string.sub("\nType a menu name for " .. adding_text .. table.concat(text), 1, 511), comm_channel)
 end
 
 local function camera_menu()
@@ -552,65 +540,54 @@ end
 
 -- "V:" line: header (sitter 0) and SITTER line
 local function dump_header(data: {string}, id: string)
+    -- a number setting, unless it has its default; a text setting, unless empty
+    local function number(i: number, default: number, name: string)
+        local v = L(data, i)
+        if int(v) ~= default then
+            Readout_Say(name .. v)
+        end
+    end
+    local function text(i: number, name: string, from: string, to: string)
+        local v = L(data, i)
+        if v ~= "" then
+            Readout_Say(name .. replace(v, from, to))
+        end
+    end
     if int(id) == 0 then
         Readout_Say("")
         Readout_Say("--✄--COPY BELOW INTO \"" .. posCard() .. "\" NOTECARD--✄--")
         Readout_Say("")
         Readout_Say("\"" .. ll.ToUpper(ll.GetObjectName()) .. "\" " .. replace(L(data, 1), "V:", "LuaSitter "))
-        if int(L(data, 2)) ~= 0 then
-            Readout_Say("MTYPE " .. L(data, 2))
-        end
-        if int(L(data, 3)) ~= 1 then
-            Readout_Say("ETYPE " .. L(data, 3))
-        end
+        number(2, 0, "MTYPE ")
+        number(3, 1, "ETYPE ")
         if int(L(data, 4)) > -1 then
             Readout_Say("SET " .. L(data, 4))
         end
-        if int(L(data, 5)) ~= 2 then
-            Readout_Say("SWAP " .. L(data, 5))
-        end
-        if L(data, 7) ~= "" then
-            Readout_Say("TEXT " .. replace(L(data, 7), "\n", "\\n"))
-        end
-        if L(data, 8) ~= "" then
-            Readout_Say("ADJUST " .. replace(L(data, 8), SEP, "|"))
-        end
-        if int(L(data, 9)) ~= 0 then
-            Readout_Say("SELECT " .. L(data, 9))
-        end
-        if int(L(data, 10)) ~= 2 then
-            Readout_Say("AMENU " .. L(data, 10))
-        end
-        if int(L(data, 11)) ~= 0 then
-            Readout_Say("HELPER " .. L(data, 11))
-        end
+        number(5, 2, "SWAP ")
+        text(7, "TEXT ", "\n", "\\n")
+        text(8, "ADJUST ", SEP, "|")
+        number(9, 0, "SELECT ")
+        number(10, 2, "AMENU ")
+        number(11, 0, "HELPER ")
         -- LuaSitter fields (0-based 11..17); missing fields mean defaults
-        if int(L(data, 12)) ~= 0 then
-            Readout_Say("KFM " .. L(data, 12))
+        number(12, 0, "KFM ")
+        number(13, 0, "LROT ")
+        if L(data, 14) ~= "" then
+            number(14, 1, "DFLT ")
         end
-        if int(L(data, 13)) ~= 0 then
-            Readout_Say("LROT " .. L(data, 13))
+        if L(data, 15) ~= "" then
+            number(15, 1, "WARN ")
         end
-        if L(data, 14) ~= "" and int(L(data, 14)) ~= 1 then
-            Readout_Say("DFLT " .. L(data, 14))
-        end
-        if L(data, 15) ~= "" and int(L(data, 15)) ~= 1 then
-            Readout_Say("WARN " .. L(data, 15))
-        end
-        if L(data, 16) ~= "" then
-            Readout_Say("BRAND " .. replace(L(data, 16), SEP, "|"))
-        end
+        text(16, "BRAND ", SEP, "|")
         local roles = L(data, 17)
         if roles ~= "" then
             local letters = {}
             for i = 1, charLen(roles) do
-                table.insert(letters, ll.GetSubString(roles, i, i))
+                letters[#letters + 1] = ll.GetSubString(roles, i, i)
             end
             Readout_Say("ROLES " .. table.concat(letters, "|"))
         end
-        if L(data, 18) ~= "" then
-            Readout_Say("ONSIT " .. replace(L(data, 18), SEP, "|"))
-        end
+        text(18, "ONSIT ", SEP, "|")
     end
     Readout_Say("")
     if #SITTERS > 1 or L(data, 6) ~= "" then
@@ -631,28 +608,27 @@ local function dump_line(msg: string, id: string)
         msg = replace(msg, "*|", "|")
     end
     if string.sub(head, 1, 2) == "V:" then
-        dump_header(split(msg, "|"), id)
+        dump_header(string.split(msg, "|"), id)
         return
     elseif string.sub(msg, 1, 1) == "{" then
         msg = replace(msg, "{P:", "{")
-        local close = ll.SubStringIndex(msg, "}") or 0
-        local after = table.concat(ll.ParseString2List(ll.GetSubString(msg, close + 1, -1), { " " }, {}), "")
-        local parts = split(after, "<")
-        local pos2 = vec("<" .. L(parts, 2))
-        local rot2 = vec("<" .. L(parts, 3))
-        local result = "<" .. FormatFloat(pos2.x, 3) .. "," .. FormatFloat(pos2.y, 3) .. "," .. FormatFloat(pos2.z, 3) .. ">"
-        result ..= "<" .. FormatFloat(rot2.x, 1) .. "," .. FormatFloat(rot2.y, 1) .. "," .. FormatFloat(rot2.z, 1) .. ">"
-        msg = (if close > 0 then ll.GetSubString(msg, 1, close) else ll.GetSubString(msg, 1, -1)) .. result
-    elseif ll.GetSubString(msg, 2, 2) == ":" then
+        local close = string.find(msg, "}", 1, true) or 0
+        local parts = string.split(replace(string.sub(msg, close + 1), " ", ""), "<")
+        local function rounded(part: number, places: number): string
+            local v = vec("<" .. L(parts, part))
+            return "<" .. FormatFloat(v.x, places) .. "," .. FormatFloat(v.y, places) .. "," .. FormatFloat(v.z, places) .. ">"
+        end
+        msg = string.sub(msg, 1, if close > 0 then close else -1) .. rounded(2, 3) .. rounded(3, 1)
+    elseif string.sub(msg, 2, 2) == ":" then
         msg = replace(msg, "S:P:", "POSE ")
         msg = replace(msg, "S:M:", "MENU ")
         msg = replace(msg, "S:T:", "TOMENU ")
-        if ll.GetSubString(msg, -6, -1) == "|90210" then
+        if string.sub(msg, -6, -1) == "|90210" then
             msg = replace(msg, "S:B:", "SEQUENCE ")
             msg = replace(msg, "|90210", "")
         else
             msg = replace(msg, "S:B:", "BUTTON ")
-            if ll.SubStringIndex(msg, SEP) == nil then
+            if string.find(msg, SEP, 1, true) == nil then
                 msg = replace(msg, "|90200", "")
             end
         end
@@ -661,10 +637,10 @@ local function dump_line(msg: string, id: string)
     end
     -- FIX: only menu entries from [LS]sit carry the "*" marker; plugin lines (e.g. RLV
     -- restrictions ending in "*") must be dumped unchanged
-    if fromSit and ll.GetSubString(msg, -1, -1) == "*" then
+    if fromSit and string.sub(msg, -1, -1) == "*" then
         msg = ll.GetSubString(msg, 1, -2)
     end
-    if ll.GetSubString(msg, -1, -1) == "|" then
+    if string.sub(msg, -1, -1) == "|" then
         msg = ll.GetSubString(msg, 1, -2)
     end
     if string.sub(msg, 1, 4) == "MENU" then
@@ -718,7 +694,7 @@ LLEvents:on("link_message", function(sender: number, num: number, msg: string, i
         return
     end
     if num == 90100 or num == 90101 then
-        local data = split(msg, "|")
+        local data = string.split(msg, "|")
         local cmd = L(data, 2)
         if cmd == "[DUMP]" then
             if ll.GetTime() < dump_busy_until then
@@ -737,10 +713,10 @@ LLEvents:on("link_message", function(sender: number, num: number, msg: string, i
             menu_page = 0
             local menu_items = { "[BACK]", "[POSE]", "[SYNC]", "[SUBMENU]" }
             if (SITTER_POSES[active_sitter + 1] or "") ~= "" then
-                table.insert(menu_items, "[PROP]")
-                table.insert(menu_items, "[FACE]")
+                menu_items[#menu_items + 1] = "[PROP]"
+                menu_items[#menu_items + 1] = "[FACE]"
             end
-            table.insert(menu_items, "[CAMERA]")
+            menu_items[#menu_items + 1] = "[CAMERA]"
             ll.Dialog(K(controller), "\nWhat would you like to create?\n\n(Remember to delete " .. ll.GetScriptName() .. " and the helper before you sell or give this object.)", orderButtons(menu_items), comm_channel)
         elseif cmd == "[SAVE]" then
             for i = 0, #SITTERS - 1 do
@@ -790,7 +766,7 @@ LLEvents:on("link_message", function(sender: number, num: number, msg: string, i
     end
     if num == 90055 or num == 90056 then
         local one = int(msg)
-        local data = split(id, "|")
+        local data = string.split(id, "|")
         setAt(SITTER_POSES, one, L(data, 1))
         setAt(POS_LIST, one, vec(L(data, 3)))
         setAt(ROT_LIST, one, vec(L(data, 4)))
@@ -801,7 +777,7 @@ LLEvents:on("link_message", function(sender: number, num: number, msg: string, i
 end)
 
 LLEvents:on("changed", function(change: number)
-    if bit32.band(change, CHANGED_LINK) ~= 0 then
+    if bit32.btest(change, CHANGED_LINK) then
         local last_is_avatar = ll.GetAgentSize(ll.GetLinkKey(ll.GetNumberOfPrims())) ~= ZERO_VECTOR
         if OLD_HELPER_METHOD ~= 0 then
             if last_is_avatar then
@@ -811,20 +787,20 @@ LLEvents:on("changed", function(change: number)
             end_helper_mode()
         end
     end
-    if bit32.band(change, CHANGED_INVENTORY) ~= 0 then
+    if bit32.btest(change, CHANGED_INVENTORY) then
         unsit_all()
         end_helper_mode()
         ll.ResetScript()
     end
     -- FIX: sold in place (no on_rez), the /5 listen stayed on the old owner: the new owner's
     -- /5 cleanup, helper and targets were ignored, the seller's obeyed. Reset as on_rez does.
-    if bit32.band(change, CHANGED_OWNER) ~= 0 then
+    if bit32.btest(change, CHANGED_OWNER) then
         ll.ResetScript()
     end
 end)
 
 LLEvents:on("run_time_permissions", function(_perm: number)
-    if bit32.band(ll.GetPermissions(), PERMISSION_TRACK_CAMERA) ~= 0 then
+    if bit32.btest(ll.GetPermissions(), PERMISSION_TRACK_CAMERA) then
         ll.PlaySound("3d09f582-3851-c0e0-f5ba-277ac5c73fb4", 1.0)
         local eye = (ll.GetCameraPos() - ll.GetPos()) / ll.GetRot()
         local at = eye + quaternion.tofwd(ll.GetCameraRot() / ll.GetRot())
@@ -843,15 +819,11 @@ LLEvents:on("run_time_permissions", function(_perm: number)
 end)
 
 local function controller_listen(id: string, msg: string)
-    if msg == "[>>]" then
-        menu_page += 1
+    if msg == "[>>]" or msg == "[<<]" then
+        menu_page += if msg == "[>>]" then 1 else -1
         if menu_page >= menu_pages then
             menu_page = 0
-        end
-        choice_menu(get_choices(), last_text)
-    elseif msg == "[<<]" then
-        menu_page -= 1
-        if menu_page < 0 then
+        elseif menu_page < 0 then
             menu_page = menu_pages - 1
         end
         choice_menu(get_choices(), last_text)
@@ -902,12 +874,12 @@ local function controller_listen(id: string, msg: string)
         camera_menu()
     elseif msg == "[SAVE]" then
         ll.RequestPermissions(K(id), PERMISSION_TRACK_CAMERA)
-    elseif table.find({ "[DONE]", "1", "2", "3", "4", "5", "6", "7", "8", "9" }, msg)
+    elseif (msg == "[DONE]" or string.match(msg, "^[1-9]$"))
         and table.find({ "[POSE]", "[SYNC]", "[SYNC]2", "[PROP]", "[FACE]" }, adding) then
         local choice = get_choices()[int(msg)] or ""
         if adding == "[PROP]" then
             local perms = ll.GetInventoryPermMask(choice, MASK_NEXT)
-            if bit32.band(perms, PERM_COPY) == 0 then
+            if not bit32.btest(perms, PERM_COPY) then
                 ll.Say(0, "Could not add prop '" .. choice .. "'. Props and their content must be COPY-OK for NEXT owner.")
             else
                 ll.MessageLinked(LINK_THIS, 90171, tostring(active_sitter), choice)
@@ -919,7 +891,7 @@ local function controller_listen(id: string, msg: string)
         elseif msg == "[DONE]" then
             done_choosing_anims()
         elseif adding == "[SYNC]" or adding == "[POSE]" then
-            table.insert(chosen_animations, choice)
+            chosen_animations[#chosen_animations + 1] = choice
             -- preview the animation on that sitter
             local sk = sitterKey(sitter_count)
             if isKey(sk) then
@@ -988,8 +960,8 @@ local function helper_listen(name: string, id: uuid, msg: string)
             ll.MessageLinked(LINK_THIS, 90057, tostring(n), lslVec(target_pos) .. "|" .. lslVec(target_rot))
         end
     elseif OLD_HELPER_METHOD ~= 0 then
-        local sp = ll.SubStringIndex(name, " ")
-        local sitter = int(if sp then ll.GetSubString(name, sp + 1, -1) else name)
+        local sp = string.find(name, " ", 1, true)
+        local sitter = int(if sp then string.sub(name, sp + 1) else name)
         local av = L(data, 2)
         if av == "" then
             av = NULL
@@ -1037,7 +1009,7 @@ end)
 --------------------------------------------------------------------------
 do
     local name = ll.GetScriptName()
-    if ll.SubStringIndex(name, " ") ~= nil then
+    if string.find(name, " ", 1, true) ~= nil then
         -- a second copy: remove it
         local message = "\n" .. name .. " ==Script Removed==\n\nUse only one of this script!"
         ll.Dialog(ll.GetOwner(), message, { "OK" }, -3675)
@@ -1053,18 +1025,18 @@ do
         print("NOTICE: this furniture contains \"" .. name .. "\", the pose setup tool. You can use it to adjust, add and save poses. It is not needed to sit; type /" .. chat_channel .. " cleanup if you want to remove it.")
     end
     ll.Listen(chat_channel, "", ll.GetOwner(), "")
-    comm_channel = -(int(ll.Frand(99999)) + 1) * 1000
+    comm_channel = -(math.floor(ll.Frand(99999)) + 1) * 1000
     -- one entry per sit script ("[LS]sit", "[LS]sit 1", ...)
     local count = 1
     while ll.GetInventoryType(main_script .. " " .. count) == INVENTORY_SCRIPT do
         count += 1
     end
     for _ = 1, count do
-        table.insert(SITTERS, NULL)
-        table.insert(POS_LIST, 0)
-        table.insert(ROT_LIST, 0)
-        table.insert(HELPER_KEY_LIST, NULL)
-        table.insert(SITTER_POSES, "")
+        SITTERS[#SITTERS + 1] = NULL
+        POS_LIST[#POS_LIST + 1] = 0
+        ROT_LIST[#ROT_LIST + 1] = 0
+        HELPER_KEY_LIST[#HELPER_KEY_LIST + 1] = NULL
+        SITTER_POSES[#SITTER_POSES + 1] = ""
     end
     if #SITTERS == 1 then
         comm_channel -= 1000000000

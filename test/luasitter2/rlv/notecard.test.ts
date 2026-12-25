@@ -9,7 +9,11 @@ import { describe, it, expect } from 'vitest'
 import { loadLinkset } from '@rezless/vitest'
 import { buildFurniture, LS2_SCRIPTS, OWNER, REGION } from '../../helpers/furniture.js'
 import type { Furniture, Avatar } from '../../helpers/furniture.js'
-import { hover, lastRlv, NAK, openControl, type Options, RELAY_CHANNEL, relayConfirms, relayed, relaySource, rlv, rlvDialogs, rules } from './_helpers.js'
+import { hover, lastRlv, NAK, openControl, RELAY_CHANNEL, relayConfirms, relayed, relaySource, rlv, rlvDialogs, rules } from './_helpers.js'
+import type { Options } from './_helpers.js'
+
+// numbers the avatars this file makes (rlvAvatar in _helpers.ts counts from 1)
+let n = 100
 
 const SEAT = (n: number) => `SITTER ${n}
 POSE Wait|wait
@@ -18,8 +22,6 @@ POSE Sub1|sub
 {Wait}<0,${n * 0.3},0.5><0,0,0>
 {Dom1}<0,${n * 0.3},0.5><0,0,0>
 {Sub1}<0,${n * 0.3},0.5><0,0,0>`
-
-let n = 0
 
 const activeListens = (f: Furniture) => rlv(f).listens.filter((l) => l.active).length
 
